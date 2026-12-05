@@ -25,7 +25,7 @@ const sb = {
 };
 sb.globalThis = sb; sb.window = sb;
 const ctx = vm.createContext(sb);
-for (const f of ['pdf-font.js', 'render-pdf-inplace.js']) {
+for (const f of ['layout.js', 'pdf-font.js', 'render-pdf-inplace.js']) {
   vm.runInContext(fs.readFileSync(path.join(SRC, f), 'utf8'), ctx, { filename: f });
 }
 const F = sb.LingyiPdfFont;

@@ -480,6 +480,28 @@
       return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
     }
 
+    /* 先试"按带分栏"：通栏行（标题/摘要/图注）当分界，带内先读左栏再读右栏。
+     *
+     * 为什么要在走廊之前：走廊要求贯穿整页，"顶部通栏 + 下方双栏"的期刊首页
+     * 永远找不到贯穿走廊。找不到就直接退回"整页单栏"，正文按 y 排序后左右栏
+     * 逐行交替（真实故障：一句话的左半句在左栏、右半句在右栏）。 */
+    const banded = columnBands(initialLines, contentW);
+    if (banded) {
+      const out = [];
+      for (const band of banded.bands) {
+        if (band.kind === 'span') {
+          const r = mkLineRegion(band.lines.map(l => l.ref), out.length, true);
+          if (r && r.lines.length) out.push(r);
+        } else {
+          const rl = mkLineRegion(band.left.map(l => l.ref), out.length, false);
+          const rr = mkLineRegion(band.right.map(l => l.ref), out.length, false);
+          if (rl && rl.lines.length) out.push(rl);
+          if (rr && rr.lines.length) out.push(rr);
+        }
+      }
+      if (out.length >= 2) return out;
+    }
+
     const corridor = findColumnCorridor(items, opts);
     if (!corridor) {
       /* 没找到走廊：用拆后的行构造区域（文本已不再跨栏拼接） */
@@ -812,11 +834,175 @@
     return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio };
   }
 
+  /* ---------------------------------------------------------------- 分栏阅读顺序
+   *
+   * 真实故障（2026-12，用户的 8 页 PDF）：第 1 页顶部是通栏标题 + 通栏摘要，
+   * 下面才是左右双栏。findColumnCorridor 要求走廊贯穿整页，通栏行把它挡掉了，
+   * 于是 analyzePage 退回"整页单栏"，行按 y 排序 → 左右栏逐行交替：
+   *   y=489 右栏「frequencies ranging from 1 in 28 ...」
+   *   y=514 左栏「Cystic fibrosis (CF) remains one of the most common」
+   *   y=514 右栏「brane conductance regulator (CFTR) gene, which encodes」
+   * 读起来就是"左半句→右半句→左半句"，句子还被切在词中间。
+   *
+   * 解法：按"通栏行"把页面切成若干横带，每个带内部先读完左栏再读右栏。
+   * 通栏行（标题/摘要/横跨的图表说明）天然就是带的分界。
+   * ---------------------------------------------------------------- */
+
+  /* 行对象在两条链路上字段名不同：
+   *   analyzePage 这边是 groupLines 产出的 {x0,x1,y0,y1,cy}
+   *   原位替换那边是 IR 行 {x,x1,y}
+   * 统一用访问器取值，否则按行分栏会因为读不到 x/y 而永远返回 null。 */
+  function gx(l) { return (l.x != null) ? l.x : l.x0; }
+  function gy(l) { return (l.y != null) ? l.y : ((l.y0 != null) ? l.y0 : l.cy); }
+
+  /* PDF 用户空间 y 轴向上（y 越大越靠上），"从上到下"就是 y 递减。
+   * 旧代码一律用 a.y-b.y 排序（自下而上），会导致整页上下颠倒。 */
+  function byTop(a, b) {
+    return (gy(b) - gy(a)) || (gx(a) - gx(b));
+  }
+
+  /** 找页面中部"几乎没有行横跨"的竖直走廊。返回 [x0,x1] 或 null。
+   *
+   * 只统计"不宽"的行（<= 62% 内容宽）：通栏的标题/摘要/图表说明本来就会横跨走廊，
+   * 把它们算进来走廊永远被覆盖 —— 这正是"顶部通栏 + 下方双栏"的期刊版式
+   * 一直找不到走廊、退回整页单栏的原因。
+   * 允许极少数行（作者行、图注）横跨走廊，否则一条长行就能否决整条走廊。 */
+  function findGutterByCoverage(lines, contentW) {
+    const arr = (lines || []).filter(l => l && gx(l) != null && l.x1 != null && l.x1 > gx(l) + 1);
+    if (arr.length < 10) return null;
+    let minX = Infinity, maxX = -Infinity;
+    for (const l of arr) {
+      const x = gx(l);
+      if (x < minX) minX = x;
+      if (l.x1 > maxX) maxX = l.x1;
+    }
+    const W = (contentW && contentW > 40) ? contentW : (maxX - minX);
+    if (!(W > 60)) return null;
+    const short = arr.filter(l => (l.x1 - gx(l)) <= W * 0.62);
+    if (short.length < 10) return null;
+
+    const bin = 2;
+    const n = Math.ceil(W / bin) + 1;
+    const cover = new Array(n).fill(0);
+    for (const l of short) {
+      const i0 = Math.max(0, Math.floor((gx(l) - minX) / bin));
+      const i1 = Math.min(n - 1, Math.ceil((l.x1 - minX) / bin));
+      for (let i = i0; i <= i1; i++) cover[i]++;
+    }
+    const tol = Math.max(1, Math.floor(short.length * 0.06));
+    const lo = Math.floor(n * 0.2), hi = Math.ceil(n * 0.8);
+    const center = minX + W / 2;
+
+    const cands = [];
+    let runStart = -1;
+    for (let i = lo; i <= hi; i++) {
+      if (cover[i] <= tol) { if (runStart < 0) runStart = i; continue; }
+      if (runStart >= 0) { cands.push([runStart, i]); runStart = -1; }
+    }
+    if (runStart >= 0) cands.push([runStart, hi]);
+
+    let best = null;
+    for (const c of cands) {
+      const x0 = minX + c[0] * bin, x1 = minX + c[1] * bin;
+      const w = x1 - x0;
+      if (w < 6) continue;
+      const leftN = short.filter(l => l.x1 <= x0 + 1).length;
+      const rightN = short.filter(l => gx(l) >= x1 - 1).length;
+      if (leftN < 6 || rightN < 6) continue;
+      const mid = (x0 + x1) / 2;
+      const dist = Math.abs(mid - center);
+      if (dist > W * 0.3) continue;
+      if (!best || dist < best.dist - 0.5 || (Math.abs(dist - best.dist) <= 0.5 && w > best.w)) {
+        best = { x0: x0, x1: x1, w: w, dist: dist };
+      }
+    }
+    if (!best) return null;
+    return [best.x0, best.x1];
+  }
+
+  /**
+   * 把行按"通栏行"切成横带，带内分左右栏。
+   * 返回 { gutter: [x0,x1], bands: [{ kind:'span'|'cols', lines:[], left:[], right:[] }] }
+   * 不满足"确实存在双栏"的条件时返回 null（调用方保持原逻辑）。
+   */
+  function columnBands(lines, contentW) {
+    const arr = (lines || [])
+      .filter(l => l && gx(l) != null && l.x1 != null && gx(l) != null)
+      .map(l => ({ ref: l, x: gx(l), x1: l.x1, y: gy(l), size: l.size }))
+      .filter(l => l.x1 > l.x + 1)
+      .sort(byTop);
+    if (arr.length < 8) return null;
+    const gutter = findGutterByCoverage(arr, contentW);
+    if (!gutter) return null;
+    const g0 = gutter[0], g1 = gutter[1];
+
+    const bands = [];
+    let cur = null;
+    let cols = null;
+    const flushCols = () => {
+      if (!cols) return;
+      const band = { kind: 'cols', left: cols.left, right: cols.right };
+      if (band.left.length && band.right.length) bands.push(band);
+      else {
+        /* 只有一侧内容 → 这一带退回普通行带（保持原顺序，避免丢内容） */
+        const all = band.left.concat(band.right).sort(byTop);
+        if (all.length) bands.push({ kind: 'span', lines: all });
+      }
+      cols = null;
+    };
+    const flushSpan = () => {
+      if (cur && cur.lines.length) bands.push(cur);
+      cur = null;
+    };
+
+    for (const l of arr) {
+      const spans = (l.x < g0 - 1) && (l.x1 > g1 + 1);
+      const left = (l.x1 <= g0 + 1);
+      const right = (l.x >= g1 - 1);
+      if (spans || (!left && !right)) {
+        /* 通栏行（或横跨走廊的行）：自己成一带，并作为分界 */
+        flushCols();
+        if (!cur) cur = { kind: 'span', lines: [] };
+        cur.lines.push(l);
+        continue;
+      }
+      flushSpan();
+      if (!cols) cols = { left: [], right: [] };
+      if (left) cols.left.push(l); else cols.right.push(l);
+    }
+    flushCols(); flushSpan();
+
+    /* 验收：至少一个带是"两侧都有实质内容"的双栏带 */
+    const okBand = bands.some(b => b.kind === 'cols' &&
+      b.left.length >= 4 && b.right.length >= 4 &&
+      Math.min(b.left.length, b.right.length) / (b.left.length + b.right.length) >= 0.2);
+    if (!okBand) return null;
+    return { gutter: gutter, bands: bands };
+  }
+
+  /** 按"带 → 先左栏后右栏"的顺序重排页面所有行。找不到双栏时按 y 排序。 */
+  function orderByColumns(lines, contentW) {
+    const arr = (lines || []).slice();
+    const cb = columnBands(arr, contentW);
+    if (!cb) return arr.sort(byTop);
+    const out = [];
+    for (const band of cb.bands) {
+      if (band.kind === 'span') {
+        band.lines.slice().sort(byTop).forEach(l => out.push(l.ref));
+      } else {
+        band.left.slice().sort(byTop).forEach(l => out.push(l.ref));
+        band.right.slice().sort(byTop).forEach(l => out.push(l.ref));
+      }
+    }
+    return out;
+  }
+
   /* ---------------------------------------------------------------- 导出 */
 
   return {
     EPS, width, height, centerX, centerY, unionBox, overlap1d, crossingCount,
     groupLines, lineMaxGap, lineGaps, findVerticalGutters, findColumnCorridor, splitMarginalColumn, splitMarginalByWidth, splitWideGapLines, percentile,
+    findGutterByCoverage, columnBands, orderByColumns,
     analyzePage, analyzeLines, mkLineRegion, regionize, orderRegionsByFlow,
     detectTable
   };

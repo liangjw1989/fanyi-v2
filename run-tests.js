@@ -25,6 +25,7 @@ const SUITES = [
   ['overlay-pdf.test.js', '叠加 PDF（图片型写入器/折行）'],
   ['inplace-pdf.test.js', '原位替换 PDF（内嵌字体·可选中）'],
   ['coords.test.js', '坐标方向与绘制位置（防上下翻转）'],
+  ['reading-order.test.js', '分栏阅读顺序（通栏分界·先左栏后右栏）'],
   ['transform-ir-mapping.test.js', '临时 IR 译文回写映射（防写错块）'],
   ['engine-fallback.test.js', '引擎额度/鉴权失败自动切换（防静默输出原文）'],
   ['marker-clean.test.js', '分段标记不得漏进译文正文（DeepSeek 会保留 ⟦1⟧）'],

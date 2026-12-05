@@ -41,14 +41,21 @@
   function buildBlocks(pages) {
     return (pages || []).map(p => {
       const H = p.height || 842;
-      const lines = (p.lines || [])
-        .filter(l => l && l.text && String(l.text).trim())
+      const rawLines = (p.lines || []).filter(l => l && l.text && String(l.text).trim());
+      /* 阅读顺序：按"通栏行"切成横带，带内先读完左栏再读右栏。
+       * 直接按 y 排序会把左右双栏逐行交替（真实故障：一个句子的左半句在左栏、
+       * 右半句在右栏，读出来是"只维持了正常范围内的水平，而完整的一"这种断句）。 */
+      const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
+        : (typeof window !== 'undefined' ? window.LingyiLayout : null);
+      const ordered = (L && L.orderByColumns)
+        ? L.orderByColumns(rawLines, p.width)
+        : rawLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const lines = ordered
         .map(l => {
           const size = l.size || 10;
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
           return { x: l.x, top: H - (l.y + size), size: size, x1: x1, text: String(l.text).trim() };
-        })
-        .sort((a, b) => (a.top - b.top) || (a.x - b.x));
+        });
 
       const blocks = [];
       let cur = null;
