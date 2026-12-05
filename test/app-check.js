@@ -43,8 +43,10 @@ if (useDist) {
   }
 }
 
-/* 第三方库：允许 CDN 兜底（离线时用 vendor/ 本地副本） */
-const CDN_FALLBACKS = ['pdf.min.js', 'mammoth', 'docx', 'tesseract', 'qrcode', 'marked'];
+/* 第三方库：允许 CDN 兜底（离线时用 vendor/ 本地副本）
+ * 注意：marked 已按需加载方案移除（不再使用），不要把已删掉的库留在这里，
+ * 否则这项检查会永远报"未检测到兜底加载"。 */
+const CDN_FALLBACKS = ['pdf.min.js', 'mammoth', 'docx', 'tesseract', 'qrcode'];
 const hasFallback = CDN_FALLBACKS.every(c => html.includes(c));
 console.log('第三方库加载方式: ' + (hasFallback ? '本地 vendor 优先 + CDN 兜底 ✓' : '未检测到兜底加载 ✗'));
 if (!hasFallback) missingModule++;

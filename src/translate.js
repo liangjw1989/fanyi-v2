@@ -179,6 +179,18 @@
 
   function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
+  /* 分段标记（⟦1⟧ 与闭合的 ⟧1⟧）必须从译文里彻底剥掉：它们是程序自己加的，
+   * 不是原文内容。实测 **DeepSeek 会把它们原样写回**（百度会直接丢掉），
+   * 于是逐段兜底那条路的产出带着 "⟦1⟧" 一路进了 Word 正文 ——
+   * 用户看到每个段落开头都有一个 ⟦1⟧（真实故障）。
+   * 注意：不能碰占位符 ⟦P0⟧ / ⟦T1⟧，它们还要靠 glossary.restore 还原。 */
+  function stripSegMarkers(text) {
+    if (text == null) return text;
+    return String(text)
+      .replace(/\u27e6\s*\d+\s*\u27e7/g, '')
+      .replace(/\u27e7\s*\d+\s*\u27e7/g, '');
+  }
+
   /** 逐片段兜底翻译（批量标记被破坏时使用） */
   async function translateOneByOne(units, opts, onProgress) {
     const out = [];
@@ -201,7 +213,7 @@
           if (fatalCount >= 3 || units.length === 1) throw e;
         }
       }
-      out.push(text);
+      out.push(text == null ? null : stripSegMarkers(text));
       if (onProgress) onProgress(i + 1, units.length);
       await sleep(opts.delay == null ? 120 : opts.delay);   // 真正的 QPS 限流在云函数里做
     }
@@ -352,8 +364,11 @@
             throw new Error('引擎丢失标记（期望 ' + wantMarkers + ' 个，返回 ' + listMarkers(raw).length + ' 个）');
           }
           const parsed = core.parseSegments(raw, batch.items.length);
-          const got = parsed.filter(x => x != null && x !== '').length;
-          if (got >= Math.max(1, Math.ceil(batch.items.length * 0.9))) payloads = parsed;
+          /* 有些引擎（尤其 LLM）会把标记挪到译句中间，或重复一遍；
+           * 标记总数对得上、但切片里仍可能夹着 ⟦n⟧ —— 这里统一剥掉。 */
+          const cleaned = parsed.map(x => (x == null ? x : stripSegMarkers(x)));
+          const got = cleaned.filter(x => x != null && x !== '').length;
+          if (got >= Math.max(1, Math.ceil(batch.items.length * 0.9))) payloads = cleaned;
         } catch (e) {
           if (e && e.fatal) lastErr = e;
           if (!lostMarkers) await sleep(600 * (attempt + 1));
@@ -396,7 +411,7 @@
        * 实测这类丢失是随机的（同一段重发往往就能保住），所以重试非常有效。 */
       for (let i = 0; i < refs.length; i++) {
         const u = refs[i];
-        const raw = payloads[i];
+        const raw = payloads[i] == null ? payloads[i] : stripSegMarkers(payloads[i]);
         let text = null;
         let lost = [];
 
@@ -540,7 +555,7 @@
 
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
-    encodeMarkers, decodeMarkers, countMarkers, listMarkers,
+    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers,
     LANG_NAME, TENCENT_CODE
   };
 });
