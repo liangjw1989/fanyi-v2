@@ -95,6 +95,12 @@ bundled = bundled.replace('</body>',
 
 fs.writeFileSync(path.join(DIST, 'index.html'), bundled, 'utf8');
 
+/* ---- 3.5 同时写一份到项目根目录 ----
+ * GitHub Pages 直接打开仓库根目录的 index.html，而发包只同步 dist/ 的话，
+ * 根目录那份会一直是旧版本（真实踩过：线上停在 2.0.0，本地早已 2.8.x）。
+ * 这里让"构建"和"发包"用同一个产物，避免再出现"改完没生效"。 */
+fs.writeFileSync(path.join(ROOT, 'index.html'), bundled, 'utf8');
+
 /* ---- 4. 报告 ---- */
 const report = [];
 report.push('单文件版 dist/index.html: ' + (Buffer.byteLength(bundled) / 1024).toFixed(0) + ' KB');
