@@ -446,7 +446,19 @@
 
   function analyzePage(items, opts) {
     opts = opts || {};
-    if (!items.length) return [];
+    if (!items || !items.length) return [];
+    /* y 轴方向先统一：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
+     * 而本模块所有排序/分栏都是按"y 轴向下"写的（y0 小 = 靠上）。
+     * 不翻的话，区域内部的行序会变成"从下往上"，一整段文字倒着拼
+     * （实测：某论文第 2 页左栏首段从页面底部开始往上读）。
+     * 只有调用方显式给 yUp:true 才翻（合成向量本来就是 y 向下，不能翻）。 */
+    if (opts.yUp === true) {
+      let H = 0;
+      for (const it of items) if (it.y1 > H) H = it.y1;
+      if (!(H > 0)) H = 842;
+      items = items.map(it => Object.assign({}, it, { y0: H - it.y1, y1: H - it.y0 }));
+      opts = Object.assign({}, opts, { yUp: false });
+    }
     const rawLines = groupLines(items);
     if (rawLines.length < 6) return [mkLineRegion(rawLines, 0)];
 

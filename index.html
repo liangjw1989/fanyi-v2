@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.9
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.10
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -1273,7 +1273,19 @@
 
   function analyzePage(items, opts) {
     opts = opts || {};
-    if (!items.length) return [];
+    if (!items || !items.length) return [];
+    /* y 轴方向先统一：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
+     * 而本模块所有排序/分栏都是按"y 轴向下"写的（y0 小 = 靠上）。
+     * 不翻的话，区域内部的行序会变成"从下往上"，一整段文字倒着拼
+     * （实测：某论文第 2 页左栏首段从页面底部开始往上读）。
+     * 只有调用方显式给 yUp:true 才翻（合成向量本来就是 y 向下，不能翻）。 */
+    if (opts.yUp === true) {
+      let H = 0;
+      for (const it of items) if (it.y1 > H) H = it.y1;
+      if (!(H > 0)) H = 842;
+      items = items.map(it => Object.assign({}, it, { y0: H - it.y1, y1: H - it.y0 }));
+      opts = Object.assign({}, opts, { yUp: false });
+    }
     const rawLines = groupLines(items);
     if (rawLines.length < 6) return [mkLineRegion(rawLines, 0)];
 
@@ -3607,7 +3619,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.9 | sha256:8cdb1725de55fef0 | 2026-12-06 -->
+<!-- build: v2.8.10 | sha256:5b6ae929a498e773 | 2026-12-06 -->
 </body></html>`;
   }
 
@@ -6487,7 +6499,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.9';
+  const VERSION = '2.8.10';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',
