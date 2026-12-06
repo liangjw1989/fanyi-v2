@@ -215,6 +215,50 @@
     return y < pageH * band || y > pageH * (1 - band);
   }
 
+  /**
+   * 从"跨页重复文字"里还原页眉/页脚，供 Word 生成真正的页眉页脚。
+   * 与 findRepeatedTexts 用同一套规范化键，但返回**原始文字**（保留数字），
+   * 并按纵向位置分到 header / footer。
+   * @returns {{header: string[], footer: string[]}}
+   */
+  function collectHeaderFooter(pages, repeated, o) {
+    const band = (o && o.band != null) ? o.band : 0.15;
+    const maxEach = (o && o.maxEach) || 3;
+    const found = new Map();                     // key -> { text, top }
+    if (!repeated || !repeated.size) return { header: [], footer: [] };
+    const norm = t => String(t || '').replace(/\s+/g, ' ').replace(/\d+/g, '#').trim().toLowerCase();
+    for (const pg of (pages || [])) {
+      const H = pg.height || 842;
+      const byLine = new Map();
+      for (const it of (pg.items || [])) {
+        if (!inBand(it, H, band)) continue;
+        const key = Math.round(it.y0 / 2);
+        if (!byLine.has(key)) byLine.set(key, []);
+        byLine.get(key).push(it);
+      }
+      for (const arr of byLine.values()) {
+        const items = arr.slice().sort((a, b) => a.x0 - b.x0);
+        const rawText = items.map(i => i.str).join('');
+        /* 页码（纯数字/纯符号）经常和页眉跑页排在同一行，混进来会变成
+         * "2308Journal of ..."。先把它剔掉，再拼页眉文字。 */
+        const keep = items.filter(it => /[A-Za-z\u4e00-\u9fff]/.test(String(it.str || '')));
+        const pick = keep.length ? keep : items;
+        const text = pick.map(i => i.str).join('').replace(/\s+/g, ' ').trim();
+        const k = norm(text), kRaw = norm(rawText);
+        if (k.length < 6 || !(repeated.has(k) || repeated.has(kRaw))) continue;
+        if (found.has(k)) continue;              // 同一个页眉只收一次（取第一次出现的原样）
+        /* y 轴方向随页而定：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
+         * 合成向量（带 pageHeight）是 y 轴向下。判"上半页"要跟着翻。 */
+        const yUp = pg.yUp !== false;
+        const top = yUp ? (items[0].y0 > H * 0.5) : (items[0].y0 < H * 0.5);
+        found.set(k, { text: text, top: top });
+      }
+    }
+    const header = [], footer = [];
+    for (const v of found.values()) (v.top ? header : footer).push(v.text);
+    return { header: header.slice(0, maxEach), footer: footer.slice(0, maxEach) };
+  }
+
   /** 按跨页重复文字丢弃（在 filterMargins 之后调用，作为第二道网） */
   function dropRepeatedText(items, repeated, o) {
     if (!repeated || !repeated.size) return { items: items, dropped: 0 };
@@ -431,6 +475,9 @@
         yUp: yUp,
         number: p, width: viewport.width, height: viewport.height,
         items: normalizePageCoords(deduped, viewport.width, viewport.height),
+        /* 过滤前的原始项：filterMargins 会把页眉页脚当场丢掉，
+         * 但我们要用它们还原 Word 的页眉页脚，所以留一份。 */
+        rawItems: normalizePageCoords(items, viewport.width, viewport.height),
         medianSize: filtered.medianSize,
         droppedByMargin: filtered.dropped || 0
       });
@@ -442,8 +489,19 @@
      * filterMargins 抓不到，但它们必然在多页重复出现，所以按"重复"丢弃。
      * 默认开启（opts.dropRepeatedLines !== false），可用 minRepeatPages 调整。 */
     let droppedRepeated = 0;
+    /* 页眉/页脚文字：先认出来（要原样），再从正文里丢 */
+    let headerFooter = { header: [], footer: [] };
     if (opts.dropRepeatedLines !== false && pages.length >= 3) {
-      const repeated = findRepeatedTexts(pages, opts.minRepeatPages || 3, { band: opts.repeatBand });
+      /* 用"过滤前"的项来判断重复：页眉页脚已经被 filterMargins 干掉的话，
+       * 这里就什么都认不出来了（曾经就这样白忙一场）。 */
+      const rawPages = pages.map(pg => ({
+        number: pg.number, width: pg.width, height: pg.height,
+        items: pg.rawItems || pg.items
+      }));
+      const repeated = findRepeatedTexts(rawPages, opts.minRepeatPages || 3, { band: opts.repeatBand });
+      if (repeated.size && opts.keepHeaderFooter !== false) {
+        headerFooter = collectHeaderFooter(rawPages, repeated, { band: opts.repeatBand });
+      }
       if (repeated.size) {
         for (const pg of pages) {
           const r = dropRepeatedText(pg.items, repeated, { pageHeight: pg.height, band: opts.repeatBand });
@@ -631,6 +689,10 @@
     ir.pages = pageMeta;                 // 版式诊断用：每页的行与分栏
     while (ir.blocks.length && ir.blocks[ir.blocks.length - 1].type === 'pagebreak') ir.blocks.pop();
     ir.bodySize = bodySize;
+    /* 页眉/页脚（期刊跑页、DOI、版权行）单独存起来，交给 render-docx 生成
+     * 真正的 Word 页眉页脚；正文里已经把它们剔掉了，不会重复。 */
+    ir.meta = ir.meta || {};
+    ir.meta.headerFooter = headerFooter;
     ir.fontSizes = [...new Set(pages.flatMap(p => p.items.map(i => Math.round(i.size * 2) / 2)))].sort((a, b) => b - a);
     // 标题层级判定（与 Word 路径共用同一套规则）
     core.applyHeadingLevels(ir, {});
@@ -793,7 +855,7 @@
   }
 
   return {
-    extractPDF, makeItem, filterMargins, findRepeatedTexts, dropRepeatedText, linesToParagraphs, segmentTableAndText,
+    extractPDF, makeItem, filterMargins, findRepeatedTexts, dropRepeatedText, collectHeaderFooter, linesToParagraphs, segmentTableAndText,
     tableToIR, paragraphToIR, inferStyle, fontsCompat, normalizePageCoords,
     estimateMargins, dedupeTextLayers
   };

@@ -24,6 +24,8 @@ function makeDocxMock() {
   class TableCell { constructor(o) { Object.assign(this, o || {}); } }
   class PageBreak { constructor() { this._kind = 'br'; } }
   class ImageRun { constructor(o) { Object.assign(this, o || {}); } }
+  class Header { constructor(o) { Object.assign(this, o || {}); this._kind = 'header'; } }
+  class Footer { constructor(o) { Object.assign(this, o || {}); this._kind = 'footer'; } }
   class Document {
     constructor(o) { seen.documentCalls++; seen.sections = o.sections; Object.assign(this, o); }
   }
@@ -33,7 +35,8 @@ function makeDocxMock() {
   const D = {
     Document: Document, Packer: Packer, Paragraph: Paragraph, TextRun: TextRun,
     Table: Table, TableRow: TableRow, TableCell: TableCell, PageBreak: PageBreak,
-    ImageRun: ImageRun,
+    ImageRun: ImageRun, Header: Header, Footer: Footer,
+    PageNumber: { CURRENT: 'CURRENT', TOTAL_PAGES: 'TOTAL_PAGES', CURRENT_SECTION: 'SECTION' },
     AlignmentType: { CENTER: 'center', LEFT: 'left', RIGHT: 'right', START: 'start', JUSTIFIED: 'both' },
     HeadingLevel: { HEADING_1: 'Heading1', HEADING_2: 'Heading2', HEADING_3: 'Heading3' },
     WidthType: { PERCENTAGE: 'pct', DXA: 'dxa' },
@@ -162,6 +165,95 @@ function mkIR() {
         check('XML 含 w:cols w:num="2"', cols.includes('2'));
         check('XML 含 w:sectPr（多节）', (xml.match(/<w:sectPr/g) || []).length >= 2);
       }
+    }
+  }
+
+  console.log('\n=== 4) 页眉页脚必须挂在"节对象顶层" ===');
+  {
+    const mock = makeDocxMock();
+    const sb = loadSandbox(mock.D);
+    const ir = mkIR();
+    ir.meta.headerFooter = { header: ['Journal of Assisted Reproduction and Genetics (2026) 43:2307–2314'], footer: [] };
+    await sb.LingyiRenderDocx.renderDocx(ir, { docx: mock.D, fileName: 'hf', bodySize: 10.5 });
+    const secs = mock.seen.sections || [];
+    const first = secs[0] || {};
+    console.log('    节数=' + secs.length +
+      '  顶层 headers=' + (first.headers ? Object.keys(first.headers).join(',') : '无') +
+      '  顶层 footers=' + (first.footers ? Object.keys(first.footers).join(',') : '无'));
+    /* 对照：IR 里没有页眉时不应凭空生成 headers */
+    const mock2 = makeDocxMock();
+    const sbNo = loadSandbox(mock2.D);
+    await sbNo.LingyiRenderDocx.renderDocx(mkIR(), { docx: mock2.D, fileName: 'nohf', bodySize: 10.5 });
+    const secs2 = mock2.seen.sections || [];
+    check('没有 IR 页眉时确实不生成 headers', secs2.every(x => !x.headers));
+    check('节对象顶层有 headers.default', !!(first.headers && first.headers.default));
+    check('节对象顶层有 footers.default（页码）', !!(first.footers && first.footers.default));
+    check('headers 不在 properties 里（放错了会被 docx 静默丢弃）',
+      !(first.properties && first.properties.headers));
+    check('每节都带页眉页脚', secs.every(x => (x.headers && x.headers.default) && (x.footers && x.footers.default)));
+  }
+
+  console.log('\n=== 5) 真实 docx 库：header1.xml 有分隔线、footer1.xml 有页码域 ===');
+  {
+    const zlib = require('zlib');
+    let real = null;
+    try {
+      const vsb = { console, Math, Date, JSON, Object, Array, String, Number, RegExp, Error, Map, Set,
+        Uint8Array, ArrayBuffer, DataView, TextEncoder, TextDecoder, Buffer, setTimeout, clearTimeout,
+        Promise, parseInt, parseFloat, isFinite,
+        Blob: function () { }, URL: {}, atob: s2 => Buffer.from(s2, 'base64').toString('binary') };
+      vsb.globalThis = vsb; vsb.window = vsb;
+      vsb.document = { createElement: () => ({ style: {}, textContent: '', innerHTML: '' }) };
+      const vc = vm.createContext(vsb);
+      const vendor = path.join(__dirname, '..', 'vendor', 'docx.umd.js');
+      if (!fs.existsSync(vendor)) throw new Error('no vendor');
+      vm.runInContext(fs.readFileSync(vendor, 'utf8'), vc, { filename: 'docx.umd.js' });
+      real = vsb.docx || (vsb.exports && vsb.exports.docx) || null;
+      if (real && real.Packer && real.Packer.toBuffer) {
+        real.Packer.toBlob = doc => real.Packer.toBuffer(doc);
+      }
+    } catch (e) { real = null; }
+    if (!real) {
+      console.log('    （vendor/docx.umd.js 不可用，本节跳过）');
+    } else {
+      const sb2 = loadSandbox(real);
+      const ir = mkIR();
+      ir.meta.headerFooter = { header: ['Journal of Assisted Reproduction and Genetics (2026) 43:2307–2314'], footer: [] };
+      const r = await sb2.LingyiRenderDocx.renderDocx(ir, { docx: real, fileName: 'hf2', bodySize: 10.5 });
+      let buf = null;
+      const blob = r && r.blob;
+      if (blob && Buffer.isBuffer(blob)) buf = blob;
+      else if (blob && typeof blob.arrayBuffer === 'function') buf = Buffer.from(await blob.arrayBuffer());
+      else if (blob && blob._buf) buf = await blob._buf;
+      const pick = (want) => {
+        if (!buf) return '';
+        let i = 0;
+        while (i < buf.length - 4) {
+          if (buf.readUInt32LE(i) === 0x04034b50) {
+            const method = buf.readUInt16LE(i + 8), compSize = buf.readUInt32LE(i + 18);
+            const nameLen = buf.readUInt16LE(i + 26), extraLen = buf.readUInt16LE(i + 28);
+            const fname = buf.toString('utf8', i + 30, i + 30 + nameLen);
+            const ds = i + 30 + nameLen + extraLen;
+            if (fname === want) {
+              const rawb = buf.slice(ds, ds + compSize);
+              return (method === 8 ? zlib.inflateRawSync(rawb) : rawb).toString('utf8');
+            }
+            if (compSize > 0) { i = ds + compSize; continue; }
+          }
+          i++;
+        }
+        return '';
+      };
+      const head = pick('word/header1.xml');
+      const foot = pick('word/footer1.xml');
+      console.log('    header1.xml: ' + (head ? head.length + ' 字符' : '不存在'));
+      console.log('    footer1.xml: ' + (foot ? foot.length + ' 字符' : '不存在'));
+      check('生成了 word/header1.xml', !!head);
+      check('页眉含期刊跑页文字', head.indexOf('Journal of Assisted Reproduction') >= 0);
+      check('页眉含分隔线（w:pBdr）', head.indexOf('pBdr') >= 0);
+      check('生成了 word/footer1.xml', !!foot);
+      check('页脚含 PAGE 与 NUMPAGES 域',
+        foot.indexOf('PAGE') >= 0 && foot.indexOf('NUMPAGES') >= 0);
     }
   }
 

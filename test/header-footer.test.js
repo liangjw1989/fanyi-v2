@@ -67,6 +67,39 @@ console.log('=== 1) 跨页重复检测（页眉/页脚/版权）===');
   check('正文行未被误判为重复', !arr.some(t => t.indexOf('body paragraph') >= 0));
 }
 
+console.log('\n=== 1b) 页眉页脚"原样还原"给 Word（collectHeaderFooter）===');
+{
+  /* 造 3 页：页眉行 = 期刊跑页 + 同一行的页码；页脚 = 卷期页码 */
+  const pages = [1, 2, 3].map(n => {
+    const pg = mkPage(n);
+    pg.yUp = false;                       // 这里坐标是 y 轴向下（0 = 页顶）
+    pg.items.push({                       // 混在页眉行里的页码，必须被剔除
+      str: String(2306 + n), x0: 540, x1: 562, y0: 842 * 0.04, y1: 842 * 0.04 + 9,
+      size: 9, font: 'f1'
+    });
+    return pg;
+  });
+  const repeated = px.findRepeatedTexts(pages, 3);
+  const hf = px.collectHeaderFooter(pages, repeated);
+  console.log('    header = ' + JSON.stringify(hf.header));
+  console.log('    footer = ' + JSON.stringify(hf.footer));
+  check('导出 collectHeaderFooter', typeof px.collectHeaderFooter === 'function');
+  check('认出 1 条页眉', hf.header.length === 1, '实际 ' + hf.header.length);
+  check('页眉文字 = "Biomolecules"（页码已剔除）', hf.header[0] === 'Biomolecules',
+    JSON.stringify(hf.header[0]));
+  check('页脚没有被当成页眉', hf.footer.length === 0 || hf.footer.every(t => t.indexOf('2023') >= 0),
+    JSON.stringify(hf.footer));
+  /* y 轴向上（真实 pdf.js 的情形）也要判对上下 */
+  const flipped = pages.map(pg => {
+    const it = pg.items.map(i => Object.assign({}, i, { y0: 842 - i.y0, y1: 842 - i.y1 }));
+    return { number: pg.number, width: pg.width, height: pg.height, yUp: true, items: it };
+  });
+  const hf2 = px.collectHeaderFooter(flipped, px.findRepeatedTexts(flipped, 3));
+  console.log('    y 轴向上时 header = ' + JSON.stringify(hf2.header));
+  check('y 轴向上时同样认出页眉', hf2.header.length === 1 && hf2.header[0] === 'Biomolecules',
+    JSON.stringify(hf2.header));
+}
+
 console.log('\n=== 2) 整行匹配后丢弃（正文必须留下）===');
 {
   const pages = [mkPage(1, { cc: true }), mkPage(2, { cc: true }), mkPage(3, { cc: true })];

@@ -39,7 +39,8 @@
     const D = opts.docx || (typeof root !== 'undefined' && root.docx);
     if (!D) throw new Error('缺少 docx 库，无法生成 Word 文档');
     const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
-      WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak } = D;
+      WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak,
+      Header, Footer, PageNumber } = D;
 
     const bodySize = opts.bodySize || ir.bodySize || 10.5;
     const pageW = ir.page.width, pageH = ir.page.height;
@@ -145,16 +146,63 @@
         bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
       }
     };
+    /* 页眉/页脚：PDF 的页眉横线、期刊跑页、页码属于"版面装饰"，
+     * 在文字层里没有结构，还原不到正文里；但它们的**文字**是跨页重复出现的，
+     * 能认出来（pdf-extract 的 collectHeaderFooter），于是放进真正的 Word 页眉，
+     * 并在页眉下沿画一条分隔线（模仿期刊页眉横线），页脚放自动页码。 */
+    const hf = (opts.keepHeaderFooter === false) ? { header: [], footer: [] }
+      : ((ir.meta && ir.meta.headerFooter) || { header: [], footer: [] });
+
+    const makeHeader = () => {
+      const lines = (hf.header || []).slice(0, 3);
+      if (!lines.length) return undefined;
+      return new Header({
+        children: lines.map((t, i) => new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 0 },
+          border: (i === lines.length - 1)
+            ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 1 } }
+            : undefined,
+          children: [new TextRun({ text: String(t), size: Math.round(8 * 2), color: '666666' })]
+        }))
+      });
+    };
+    const makeFooter = () => new Footer({
+      children: [new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [
+          new TextRun({ text: '第 ', size: Math.round(9 * 2), color: '666666' }),
+          new TextRun({ children: [PageNumber.CURRENT], size: Math.round(9 * 2), color: '666666' }),
+          new TextRun({ text: ' 页 / 共 ', size: Math.round(9 * 2), color: '666666' }),
+          new TextRun({ children: [PageNumber.TOTAL_PAGES], size: Math.round(9 * 2), color: '666666' }),
+          new TextRun({ text: ' 页', size: Math.round(9 * 2), color: '666666' })
+        ]
+      })]
+    });
+
     const sectionProps = (cols) => {
       const props = { type: 'continuous', page: pageProps };
       if (cols >= 2) props.column = { count: cols, space: Math.round(12 * TWIP_PER_PT), separate: false };
+      const h = makeHeader();
+      /* 注意：docx 库要求 headers/footers 挂在"节对象"顶层，
+       * 放进 properties 里会被静默丢弃（生成的 docx 里连 header1.xml 都没有）。 */
+      if (h) props.headers = { default: h };
+      if (PageNumber) props.footers = { default: makeFooter() };
       return props;
     };
 
     let children = [];                  // 当前节的内容
     const sections = [];                // 按文档顺序排的节
+    /* 统一出口：把"节内容 + 页眉页脚"组装成 docx 的 section 对象 */
+    const mkSection = (cols, kids) => {
+      const props = sectionProps(cols);
+      const sec = { properties: props, children: kids };
+      if (props.headers) { sec.headers = props.headers; delete props.headers; }
+      if (props.footers) { sec.footers = props.footers; delete props.footers; }
+      return sec;
+    };
     const flushSection = (cols) => {
-      if (children.length) sections.push({ properties: sectionProps(cols), children: children });
+      if (children.length) sections.push(mkSection(cols, children));
       children = [];
     };
     const collectorStack = [];          // 当前输出收集器（栈顶），空栈时写 children
@@ -185,7 +233,7 @@
           collectorStack.pop();
           if (inner.length) {
             flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
-            sections.push({ properties: sectionProps(cols.length), children: inner });
+            sections.push(mkSection(cols.length, inner));
           }
           return;
         }
