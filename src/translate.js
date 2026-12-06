@@ -203,6 +203,17 @@
     return { text: out, hits: hits };
   }
 
+  /* 模型"没有翻译、而是回答了一句指令"的典型说法。
+   * 真实故障：一段单位信息被翻成
+   *   "请提供需要翻译的文献片段（含 ##V 数字 ## 标记与占位符），我会按照格式输出译文。"
+   * 这句话直接写进了论文正文，必须拦掉（当作该段翻译失败，保留原文）。 */
+  const META_RE = /请提供|请发送|请给出|请把.{0,8}(发|贴)|我会(按照|根据).{0,10}(格式|要求|标记)|我需要.{0,10}(片段|文本|原文|内容)|please (provide|send|paste)/i;
+
+  function looksMeta(text) {
+    if (!text) return false;
+    return META_RE.test(String(text));
+  }
+
   /* 找出"参考文献"章节的块 id 集合（从标题起到文末）。
    * 同时认 "References" "REFERENCES" "Bibliography" "Literature Cited"
    * "参考文献" 以及带编号的 "7. References"。 */
@@ -515,6 +526,12 @@
           /* 注意：**失败不要标记 finishedUnits** —— 换引擎重跑时必须重试这一段。
            * （曾经的 bug：不分成败都 add，导致第二个引擎整批被跳过、
            *   一段都没翻却"顺利跑完"，最后报"没有任何译文"。） */
+        } else if (looksMeta(text)) {
+          /* 模型没翻译，而是回了句"请提供需要翻译的文献片段…"。
+           * 这种内容绝不能写进正文（真实故障：该句原样出现在论文单位栏里）。 */
+          stat.metaRejected = (stat.metaRejected || 0) + 1;
+          core.applyTranslation(ir, u, null);
+          stat.fallback++; done++;
         } else {
           if (lost.length) stat.missingSymbols = stat.missingSymbols.concat(lost);
           const cleaned = cleanLeftovers(text, u);
@@ -619,7 +636,7 @@
 
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
-    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers,
+    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers, looksMeta,
     collectReferenceBlocks,
     LANG_NAME, TENCENT_CODE
   };

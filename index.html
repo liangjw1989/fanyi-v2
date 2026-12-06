@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.10
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.11
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -1305,6 +1305,20 @@
       : (Math.max.apply(null, items.map(i => i.x1)) - Math.min.apply(null, items.map(i => i.x0)));
     const initialLines = splitWideGapLines(rawLines, contentW, opts && opts.wideGap);
 
+    /* 表格页保护（关键）：整页就是一张宽表时，绝不能先按栏切开。
+     * 表格的每一行都是"被宽空档分隔的多个单元格"，分栏判据会把同一张表
+     * 的左右两半当成两栏内容，表格于是被切成两列文字、列宽也算错
+     * （真实故障：Frontiers 的 TABLE 1 整页表格被拆成 107pt + 115pt 两栏）。
+     * 判据与 detectTable 一致：一行里被 ≥gapMin 空档分隔的单元格数 ≥3。
+     * 注意必须用**拆行之前**的 rawLines 统计：splitWideGapLines 会把表格行
+     * 按空档拆成单格行，拆完再数就只剩 1 格，保护形同虚设。 */
+    const cellGap = Math.max(20, (opts && opts.gapMin) || 20);
+    const tableyCount = rawLines.filter(l => countCells(l, cellGap) >= 3).length;
+    if (tableyCount >= Math.max(6, Math.round(rawLines.length * 0.35))) {
+      const all = mkLineRegion(initialLines, 0, true);
+      if (all && all.lines.length) return [all];
+    }
+
     // 在"片段级"找竖直走廊：分栏排版里，中缝上横跨的片段极少（通常只有通栏标题/公式）。
     /* 先试"窄边注栏切分"：对 MDPI 这类「宽正文 + 窄左边注」最可靠。
      *
@@ -1549,11 +1563,43 @@
     return analyzePage(lines.reduce((a, l) => a.concat(l.items), []), opts);
   }
 
+  /**
+   * 稳健的栏目横向范围：用"行左起点的众数"定左边界，再用靠近众数的行
+   * 的右端点 90 分位定右边界。
+   *
+   * 为什么不用 min/max：期刊页底部常有一条横跨整页的页脚（跑页 + 网址），
+   * 它会把"正文栏"的包围盒撑到整页宽，下游据此判成"通栏"→ 双栏被拍平
+   * （真实故障：Frontiers 论文左窄右宽两栏变成一大段）。
+   */
+  function robustSpan(lines) {
+    const ls = (lines || []).filter(l => l && (l.x1 - l.x0) > 0);
+    if (!ls.length) return { x0: 0, x1: 0, width: 0 };
+    const bin = 4;
+    const votes = Object.create(null);
+    for (const l of ls) {
+      const k = Math.round(l.x0 / bin);
+      votes[k] = (votes[k] || 0) + 1;
+    }
+    let bestK = null, bestV = -1;
+    for (const k in votes) {
+      const v = votes[k];
+      if (v > bestV || (v === bestV && Number(k) < Number(bestK))) { bestV = v; bestK = Number(k); }
+    }
+    const left = bestK * bin;
+    const near = ls.filter(l => Math.abs(l.x0 - left) <= Math.max(bin * 2, (l.size || 10) * 2.5));
+    if (!near.length) near.push.apply(near, ls);
+    const rights = near.map(l => l.x1).sort((a, b) => a - b);
+    const x1 = rights[Math.min(rights.length - 1, Math.floor(rights.length * 0.9))];
+    const x0 = Math.min(left, x1);
+    return { x0: x0, x1: Math.max(x0, x1), width: Math.max(0, x1 - x0) };
+  }
+
   function mkLineRegion(lines, depth, spanning) {
     const items = lines.reduce((a, l) => a.concat(l.items), []);
     const box = items.length ? unionBox(items) : { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const span = robustSpan(lines);
     return {
-      lines: lines, items: items, box: box, depth: depth || 0,
+      lines: lines, items: items, box: box, span: span, depth: depth || 0,
       spanning: !!spanning, columnCount: 1,
       width: box.x1 - box.x0, height: box.y1 - box.y0
     };
@@ -1628,23 +1674,38 @@
      * ------------------------------------------------------------------ */
     if (opts.strictProse !== false) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
-      if (maxCellLen > (opts.maxCellChars || 42)) return null;
+      if (maxCellLen > (opts.maxCellChars || 56)) return null;
       if (rowsCells.length > (opts.maxTableRows || 80)) return null;
     }
 
-    // 列边界聚类：用所有单元格的左边界
-    const lefts = [];
-    for (const cells of rowsCells) for (const c of cells) lefts.push(c[0].x0);
-    lefts.sort((a, b) => a - b);
-    const clusters = [];
-    for (const x of lefts) {
-      const last = clusters[clusters.length - 1];
-      if (last && Math.abs(last.mean - x) <= Math.max(4, (opts.tol || 6))) {
-        last.vals.push(x); last.mean = last.vals.reduce((a, b) => a + b, 0) / last.vals.length;
-      } else clusters.push({ mean: x, vals: [x] });
+    /* 找列分界（关键）：表格里的数字/短词大多是**居中**排的，
+     * 同列各行的"左边界"会随内容长短左右漂（实测一行 64、一行 72、一行 89），
+     * 按左边界聚类会把 7 列裂成 15 列，网格填充率掉到 0.38 而被拒。
+     * 稳定的量是"列与列之间的空档"：同一处分界在每行都出现在同一 x 附近。
+     * 所以先按"空档中点"聚类求分界，再由分界切列。 */
+    const bis = [];
+    for (const cells of rowsCells) {
+      for (let k = 1; k < cells.length; k++) {
+        const right = cells[k - 1][cells[k - 1].length - 1].x1;
+        const left = cells[k][0].x0;
+        if (left - right > 0) bis.push((right + left) / 2);
+      }
     }
-    const colCount = clusters.length;
-    if (colCount < minCols) return null;
+    bis.sort((a, b) => a - b);
+    const bounds = [];
+    const tol = Math.max(6, (opts.tol || 8));
+    for (const x of bis) {
+      const last = bounds[bounds.length - 1];
+      if (last && Math.abs(last.mean - x) <= tol) {
+        last.vals.push(x); last.mean = last.vals.reduce((a, b) => a + b, 0) / last.vals.length;
+      } else bounds.push({ mean: x, vals: [x] });
+    }
+    /* 只保留"多数行都在这里分界"的边界，避免个别长格子造出假列 */
+    const minSupport = Math.max(2, Math.round(rowsCells.length * 0.25));
+    const walls = bounds.filter(b => b.vals.length >= minSupport).map(b => b.mean);
+    walls.sort((a, b) => a - b);
+    const colCount = walls.length + 1;
+    if (walls.length < minCols - 1) return null;
     // 列数必须 ≥ 每行平均列块数
     const avgCells = rowsCells.reduce((a, c) => a + c.length, 0) / rowsCells.length;
     if (avgCells < minCols) return null;
@@ -1656,17 +1717,20 @@
     const multiRows = counts.filter(c => c >= minCols).length;
     if (multiRows < Math.max(minRows, Math.ceil(rowsCells.length * 0.75))) return null;
 
-    // 按列中心分配单元格
+    // 按"格子中心落在哪个列区间"分配单元格
     const grid = [];
     let avgAligned = 0;
     for (const cells of rowsCells) {
       const row = new Array(colCount).fill(null);
       let aligned = 0;
       for (const c of cells) {
-        const cx = c[0].x0;
-        let bi = 0, bd = Infinity;
-        clusters.forEach((cl, i) => { const d = Math.abs(cl.mean - cx); if (d < bd) { bd = d; bi = i; } });
-        if (bd <= Math.max(6, (opts.tol || 6))) aligned++;
+        const c0 = c[0].x0, c1 = c[c.length - 1].x1;
+        const cxc = (c0 + c1) / 2;
+        let bi = 0;
+        while (bi < walls.length && cxc > walls[bi]) bi++;
+        /* 中心落在分界附近不算"对齐"，但表格里的合并单元格只有一格跨几列，
+         * 这里不做合并还原，退而按中心归列。 */
+        if (bi < colCount) aligned++;
         if (!row[bi]) row[bi] = c; else row[bi] = row[bi].concat(c);
       }
       avgAligned += aligned / cells.length;
@@ -1678,9 +1742,9 @@
     let empty = 0;
     for (const row of grid) for (let i = 0; i < colCount; i++) if (!row[i]) empty++;
     const fillRatio = 1 - empty / (grid.length * colCount);
-    if (fillRatio < 0.6) return null;
+    if (fillRatio < 0.55) return null;
 
-    return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio };
+    return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio, walls };
   }
 
   /* ---------------------------------------------------------------- 分栏阅读顺序
@@ -1898,7 +1962,7 @@
     EPS, width, height, centerX, centerY, unionBox, overlap1d, crossingCount,
     groupLines, lineMaxGap, lineGaps, findVerticalGutters, findColumnCorridor, splitMarginalColumn, splitMarginalByWidth, splitWideGapLines, percentile,
     findGutterByCoverage, columnBands, orderByColumns,
-    analyzePage, analyzeLines, mkLineRegion, regionize, orderRegionsByFlow,
+    analyzePage, analyzeLines, mkLineRegion, robustSpan, regionize, orderRegionsByFlow,
     detectTable
   };
 });
@@ -3001,14 +3065,19 @@
     let droppedRepeated = 0;
     /* 页眉/页脚文字：先认出来（要原样），再从正文里丢 */
     let headerFooter = { header: [], footer: [] };
-    if (opts.dropRepeatedLines !== false && pages.length >= 3) {
+    /* 至少 2 页就开始做跨页重复检测：2 页的短文（很多单篇 PDF 就 2 页）
+     * 页眉页脚同样会重复，只是够不到"3 页"那个老门槛，于是期刊跑页、
+     * 页脚声明全被当成正文翻进译文里（真实故障：Frontiers 2 页论文）。
+     * 短文档门槛降为 2，长文档仍用 3（避免把正文里偶然重复的行误删）。 */
+    const minRepeat = opts.minRepeatPages || (pages.length >= 3 ? 3 : 2);
+    if (opts.dropRepeatedLines !== false && pages.length >= 2) {
       /* 用"过滤前"的项来判断重复：页眉页脚已经被 filterMargins 干掉的话，
        * 这里就什么都认不出来了（曾经就这样白忙一场）。 */
       const rawPages = pages.map(pg => ({
         number: pg.number, width: pg.width, height: pg.height,
         items: pg.rawItems || pg.items
       }));
-      const repeated = findRepeatedTexts(rawPages, opts.minRepeatPages || 3, { band: opts.repeatBand });
+      const repeated = findRepeatedTexts(rawPages, minRepeat, { band: opts.repeatBand });
       if (repeated.size && opts.keepHeaderFooter !== false) {
         headerFooter = collectHeaderFooter(rawPages, repeated, { band: opts.repeatBand });
       }
@@ -3104,6 +3173,17 @@
       });
       // 同一"栏带"内的区域（左栏/右栏）合并成一个分栏容器，输出时才能保住双栏版式
       let pendingBand = null;
+      /* 一栏的"真实左右边界"。
+       * 直接用 min(x0)/max(x1) 会被一两类"从页面左边缘一直排到右缘"的行拖坏
+       * （期刊首页的页眉跑页、底部脚注、Abbreviations 声明都这样），
+       * 于是窄侧栏 + 宽正文栏会被误判成"通栏"而拍平 —— 这正是
+       * 「左右比例有欠缺」的根因。这里改用行左起点的众数定位栏的左边界，
+       * 再取这些行的右端点 90 分位数作右边界。 */
+      const columnSpan = (region) => {
+        if (region && region.span && region.span.width > 0) return region.span;
+        if (layout && layout.robustSpan) return layout.robustSpan(region.lines || []);
+        return { x0: region.box.x0, x1: region.box.x1, width: region.box.x1 - region.box.x0 };
+      };
       /* 期刊首页常在左栏底部放一小块"通讯作者邮箱 + 作者单位"，字号明显更小。
        * 按栏阅读顺序会把它插在正文中间，读起来断开；这里把它挪到最后一栏末尾
        * （视觉上仍在页脚附近，阅读顺序才连得上）。顺带丢掉孤零零的页码碎片。 */
@@ -3113,11 +3193,18 @@
         /* 先看这一带有几个"明显是注"的块（含邮箱 / 以 * † ‡ § 数字开头）：
          * 一旦有，这一带的小字块就都算注（单位名称常常跟编号被拆成两块）。 */
         let noteHits = 0;
+        /* 只有"像注"的块才算注：邮箱、以 *†‡§ 开头、以数字编号开头的单位行。
+         * 之前是"只要这一带有任何一个注，就把这一带所有小字块都挪走"，
+         * 结果窄侧栏里的 EDITED BY / REVIEWED BY / CITATION 这类小字标签被当作注
+         * 挪到最后一栏，和它们的值分了家（真实故障：Frontiers 首页侧栏标签全跑到正文栏底部）。 */
+        const isNoteText = (t) => /@/.test(t) || /^[*\u2020\u2021\u00a7]/.test(t) ||
+          /^\d+\s*[A-Z\u4e00-\u9fff]/.test(t) ||
+          /^(University|Department|College|Institute|Hospital|School|Laboratory|Center|Centre)\b/i.test(t);
         groups.forEach(function (g) {
           (g.blocks || []).forEach(function (b) {
             const t = textOf(b);
             if (!t || b.type !== 'paragraph') return;
-            if ((b.size || bodySize) <= bodySize * 0.9 && (/@/.test(t) || /^[*\u2020\u2021\u00a7\d]/.test(t))) noteHits++;
+            if ((b.size || bodySize) <= bodySize * 0.9 && isNoteText(t)) noteHits++;
           });
         });
         groups.forEach(function (g) {
@@ -3130,7 +3217,7 @@
             if (!t) return;
             if (/^[\d\s.\-–—]+$/.test(t) && (b.size || 0) <= bodySize * 0.8) return;
             const small = (b.size || bodySize) <= bodySize * 0.9;
-            const looksNote = noteHits > 0 && b.type === 'paragraph' && small;
+            const looksNote = noteHits > 0 && b.type === 'paragraph' && small && isNoteText(t);
             if (looksNote) { notes.push(b); return; }
             keep.push(b);
           });
@@ -3169,14 +3256,18 @@
           }
         }
         if (!regionBlocks.length) return;
-        const isWide = region.spanning || (region.box.x1 - region.box.x0) > pg.width * 0.82;
+        /* 判"通栏"要用稳健边界：个别跨整版的行（页眉跑页、底部脚注）不应把
+         * 窄侧栏/宽正文栏误判成通栏而拍平。spanning 由 layout 明确标记，
+         * 所以这里不再用 min/max 包围盒兜底。 */
+        const span = columnSpan(region);
+        const isWide = region.spanning || span.width > pg.width * 0.82;
         if (isWide) {
           flushBand();
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
           return;
         }
         if (!pendingBand) pendingBand = { groups: [] };
-        pendingBand.groups.push({ width: Math.round((region.box.x1 - region.box.x0) * 10) / 10, blocks: regionBlocks });
+        pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
       flushBand();
       // 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）
@@ -3619,7 +3710,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.10 | sha256:5b6ae929a498e773 | 2026-12-06 -->
+<!-- build: v2.8.11 | sha256:3d1672be485fbbf4 | 2026-12-06 -->
 </body></html>`;
   }
 
@@ -3829,7 +3920,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (!D) throw new Error('缺少 docx 库，无法生成 Word 文档');
     const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
       WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak,
-      Header, Footer, PageNumber } = D;
+      Header, Footer, PageNumber, Column, ColumnBreak } = D;
 
     const bodySize = opts.bodySize || ir.bodySize || 10.5;
     const pageW = ir.page.width, pageH = ir.page.height;
@@ -3969,9 +4060,36 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       })]
     });
 
-    const sectionProps = (cols) => {
+    /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
+     * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，
+     * MDPI 边注约 2:8），等宽分栏会把比例完全改掉，于是"左右比例有欠缺"。
+     * Word 里用 w:cols 的 w:col 子项写出每栏宽度（twips）。 */
+    const colWeights = (weights, count) => {
+      if (!weights || !weights.length || weights.length !== count) return null;
+      const tot = weights.reduce((s, w) => s + (Number(w) > 0 ? Number(w) : 0), 0);
+      if (!(tot > 0)) return null;
+      const max = Math.max.apply(null, weights), min = Math.min.apply(null, weights);
+      if (!(max > 0) || (max - min) / max < 0.08) return null;   // 几乎等宽就不用写死
+      return weights.map(w => (Number(w) > 0 ? Number(w) : 1));
+    };
+
+    const sectionProps = (cols, weights) => {
       const props = { type: 'continuous', page: pageProps };
-      if (cols >= 2) props.column = { count: cols, space: Math.round(12 * TWIP_PER_PT), separate: false };
+      if (cols >= 2) {
+        const space = Math.round(12 * TWIP_PER_PT);
+        const w = (Column ? colWeights(weights, cols) : null);
+        if (w) {
+          const total = Math.round(contentW * TWIP_PER_PT);
+          const avail = Math.max(cols * 600, total - space * (cols - 1));
+          const tot = w.reduce((s, x) => s + x, 0);
+          props.column = {
+            count: cols, space: space, separate: false, equalWidth: false,
+            children: w.map(x => new Column({ width: Math.max(600, Math.round(avail * x / tot)) }))
+          };
+        } else {
+          props.column = { count: cols, space: space, separate: false };
+        }
+      }
       const h = makeHeader();
       /* 注意：docx 库要求 headers/footers 挂在"节对象"顶层，
        * 放进 properties 里会被静默丢弃（生成的 docx 里连 header1.xml 都没有）。 */
@@ -3982,9 +4100,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
     let children = [];                  // 当前节的内容
     const sections = [];                // 按文档顺序排的节
+    /* 原 PDF 的分页用"节分隔符"实现，不用空的 PageBreak 段落：
+     * 段落式分页在双栏节之后会多顶出一张空白页（实测 2 页的论文变成 4 页，
+     * 第 2 页整页空白）。改成"下一节从新页开始"，分页位置精确且不产生空页。 */
+    let nextPagePending = false;
     /* 统一出口：把"节内容 + 页眉页脚"组装成 docx 的 section 对象 */
-    const mkSection = (cols, kids) => {
-      const props = sectionProps(cols);
+    const mkSection = (cols, kids, weights) => {
+      const props = sectionProps(cols, weights);
+      if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }
       const sec = { properties: props, children: kids };
       if (props.headers) { sec.headers = props.headers; delete props.headers; }
       if (props.footers) { sec.footers = props.footers; delete props.footers; }
@@ -4005,7 +4128,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         return;
       }
       if (b.type === 'pagebreak') {
-        cur().push(new Paragraph({ children: [new PageBreak()] }));
+        /* 先收尾当前节，再让"下一节"从新页开始（见 nextPagePending 注释） */
+        flushSection(0);
+        nextPagePending = true;
         return;
       }
       if (b.type === 'container') {
@@ -4018,11 +4143,19 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         if (cols.length >= 2) {
           const inner = [];
           collectorStack.push(inner);
-          cols.forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
+          cols.forEach((g, gi) => {
+            (g.blocks || []).forEach(cb => emit(cb));
+            /* 栏与栏之间必须显式分栏：Word 的连续分节是"装满一栏再换下一栏"，
+             * 不打断的话上一栏的剩余内容会接着写到下一栏顶部，把两栏内容搅在一起
+             * （真实故障：侧栏的标题/作者被挤到左栏底部，正文却从右栏中间开始）。 */
+            if (gi < cols.length - 1 && ColumnBreak) {
+              inner.push(new Paragraph({ children: [new ColumnBreak()] }));
+            }
+          });
           collectorStack.pop();
           if (inner.length) {
             flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
-            sections.push(mkSection(cols.length, inner));
+            sections.push(mkSection(cols.length, inner, cols.map(g => g.width)));
           }
           return;
         }
@@ -6057,6 +6190,17 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     return { text: out, hits: hits };
   }
 
+  /* 模型"没有翻译、而是回答了一句指令"的典型说法。
+   * 真实故障：一段单位信息被翻成
+   *   "请提供需要翻译的文献片段（含 ##V 数字 ## 标记与占位符），我会按照格式输出译文。"
+   * 这句话直接写进了论文正文，必须拦掉（当作该段翻译失败，保留原文）。 */
+  const META_RE = /请提供|请发送|请给出|请把.{0,8}(发|贴)|我会(按照|根据).{0,10}(格式|要求|标记)|我需要.{0,10}(片段|文本|原文|内容)|please (provide|send|paste)/i;
+
+  function looksMeta(text) {
+    if (!text) return false;
+    return META_RE.test(String(text));
+  }
+
   /* 找出"参考文献"章节的块 id 集合（从标题起到文末）。
    * 同时认 "References" "REFERENCES" "Bibliography" "Literature Cited"
    * "参考文献" 以及带编号的 "7. References"。 */
@@ -6369,6 +6513,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           /* 注意：**失败不要标记 finishedUnits** —— 换引擎重跑时必须重试这一段。
            * （曾经的 bug：不分成败都 add，导致第二个引擎整批被跳过、
            *   一段都没翻却"顺利跑完"，最后报"没有任何译文"。） */
+        } else if (looksMeta(text)) {
+          /* 模型没翻译，而是回了句"请提供需要翻译的文献片段…"。
+           * 这种内容绝不能写进正文（真实故障：该句原样出现在论文单位栏里）。 */
+          stat.metaRejected = (stat.metaRejected || 0) + 1;
+          core.applyTranslation(ir, u, null);
+          stat.fallback++; done++;
         } else {
           if (lost.length) stat.missingSymbols = stat.missingSymbols.concat(lost);
           const cleaned = cleanLeftovers(text, u);
@@ -6473,7 +6623,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
-    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers,
+    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers, looksMeta,
     collectReferenceBlocks,
     LANG_NAME, TENCENT_CODE
   };
@@ -6499,7 +6649,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.10';
+  const VERSION = '2.8.11';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',

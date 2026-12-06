@@ -503,14 +503,19 @@
     let droppedRepeated = 0;
     /* 页眉/页脚文字：先认出来（要原样），再从正文里丢 */
     let headerFooter = { header: [], footer: [] };
-    if (opts.dropRepeatedLines !== false && pages.length >= 3) {
+    /* 至少 2 页就开始做跨页重复检测：2 页的短文（很多单篇 PDF 就 2 页）
+     * 页眉页脚同样会重复，只是够不到"3 页"那个老门槛，于是期刊跑页、
+     * 页脚声明全被当成正文翻进译文里（真实故障：Frontiers 2 页论文）。
+     * 短文档门槛降为 2，长文档仍用 3（避免把正文里偶然重复的行误删）。 */
+    const minRepeat = opts.minRepeatPages || (pages.length >= 3 ? 3 : 2);
+    if (opts.dropRepeatedLines !== false && pages.length >= 2) {
       /* 用"过滤前"的项来判断重复：页眉页脚已经被 filterMargins 干掉的话，
        * 这里就什么都认不出来了（曾经就这样白忙一场）。 */
       const rawPages = pages.map(pg => ({
         number: pg.number, width: pg.width, height: pg.height,
         items: pg.rawItems || pg.items
       }));
-      const repeated = findRepeatedTexts(rawPages, opts.minRepeatPages || 3, { band: opts.repeatBand });
+      const repeated = findRepeatedTexts(rawPages, minRepeat, { band: opts.repeatBand });
       if (repeated.size && opts.keepHeaderFooter !== false) {
         headerFooter = collectHeaderFooter(rawPages, repeated, { band: opts.repeatBand });
       }
@@ -606,6 +611,17 @@
       });
       // 同一"栏带"内的区域（左栏/右栏）合并成一个分栏容器，输出时才能保住双栏版式
       let pendingBand = null;
+      /* 一栏的"真实左右边界"。
+       * 直接用 min(x0)/max(x1) 会被一两类"从页面左边缘一直排到右缘"的行拖坏
+       * （期刊首页的页眉跑页、底部脚注、Abbreviations 声明都这样），
+       * 于是窄侧栏 + 宽正文栏会被误判成"通栏"而拍平 —— 这正是
+       * 「左右比例有欠缺」的根因。这里改用行左起点的众数定位栏的左边界，
+       * 再取这些行的右端点 90 分位数作右边界。 */
+      const columnSpan = (region) => {
+        if (region && region.span && region.span.width > 0) return region.span;
+        if (layout && layout.robustSpan) return layout.robustSpan(region.lines || []);
+        return { x0: region.box.x0, x1: region.box.x1, width: region.box.x1 - region.box.x0 };
+      };
       /* 期刊首页常在左栏底部放一小块"通讯作者邮箱 + 作者单位"，字号明显更小。
        * 按栏阅读顺序会把它插在正文中间，读起来断开；这里把它挪到最后一栏末尾
        * （视觉上仍在页脚附近，阅读顺序才连得上）。顺带丢掉孤零零的页码碎片。 */
@@ -615,11 +631,18 @@
         /* 先看这一带有几个"明显是注"的块（含邮箱 / 以 * † ‡ § 数字开头）：
          * 一旦有，这一带的小字块就都算注（单位名称常常跟编号被拆成两块）。 */
         let noteHits = 0;
+        /* 只有"像注"的块才算注：邮箱、以 *†‡§ 开头、以数字编号开头的单位行。
+         * 之前是"只要这一带有任何一个注，就把这一带所有小字块都挪走"，
+         * 结果窄侧栏里的 EDITED BY / REVIEWED BY / CITATION 这类小字标签被当作注
+         * 挪到最后一栏，和它们的值分了家（真实故障：Frontiers 首页侧栏标签全跑到正文栏底部）。 */
+        const isNoteText = (t) => /@/.test(t) || /^[*\u2020\u2021\u00a7]/.test(t) ||
+          /^\d+\s*[A-Z\u4e00-\u9fff]/.test(t) ||
+          /^(University|Department|College|Institute|Hospital|School|Laboratory|Center|Centre)\b/i.test(t);
         groups.forEach(function (g) {
           (g.blocks || []).forEach(function (b) {
             const t = textOf(b);
             if (!t || b.type !== 'paragraph') return;
-            if ((b.size || bodySize) <= bodySize * 0.9 && (/@/.test(t) || /^[*\u2020\u2021\u00a7\d]/.test(t))) noteHits++;
+            if ((b.size || bodySize) <= bodySize * 0.9 && isNoteText(t)) noteHits++;
           });
         });
         groups.forEach(function (g) {
@@ -632,7 +655,7 @@
             if (!t) return;
             if (/^[\d\s.\-–—]+$/.test(t) && (b.size || 0) <= bodySize * 0.8) return;
             const small = (b.size || bodySize) <= bodySize * 0.9;
-            const looksNote = noteHits > 0 && b.type === 'paragraph' && small;
+            const looksNote = noteHits > 0 && b.type === 'paragraph' && small && isNoteText(t);
             if (looksNote) { notes.push(b); return; }
             keep.push(b);
           });
@@ -671,14 +694,18 @@
           }
         }
         if (!regionBlocks.length) return;
-        const isWide = region.spanning || (region.box.x1 - region.box.x0) > pg.width * 0.82;
+        /* 判"通栏"要用稳健边界：个别跨整版的行（页眉跑页、底部脚注）不应把
+         * 窄侧栏/宽正文栏误判成通栏而拍平。spanning 由 layout 明确标记，
+         * 所以这里不再用 min/max 包围盒兜底。 */
+        const span = columnSpan(region);
+        const isWide = region.spanning || span.width > pg.width * 0.82;
         if (isWide) {
           flushBand();
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
           return;
         }
         if (!pendingBand) pendingBand = { groups: [] };
-        pendingBand.groups.push({ width: Math.round((region.box.x1 - region.box.x0) * 10) / 10, blocks: regionBlocks });
+        pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
       flushBand();
       // 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）

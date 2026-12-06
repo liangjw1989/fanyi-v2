@@ -478,6 +478,20 @@
       : (Math.max.apply(null, items.map(i => i.x1)) - Math.min.apply(null, items.map(i => i.x0)));
     const initialLines = splitWideGapLines(rawLines, contentW, opts && opts.wideGap);
 
+    /* 表格页保护（关键）：整页就是一张宽表时，绝不能先按栏切开。
+     * 表格的每一行都是"被宽空档分隔的多个单元格"，分栏判据会把同一张表
+     * 的左右两半当成两栏内容，表格于是被切成两列文字、列宽也算错
+     * （真实故障：Frontiers 的 TABLE 1 整页表格被拆成 107pt + 115pt 两栏）。
+     * 判据与 detectTable 一致：一行里被 ≥gapMin 空档分隔的单元格数 ≥3。
+     * 注意必须用**拆行之前**的 rawLines 统计：splitWideGapLines 会把表格行
+     * 按空档拆成单格行，拆完再数就只剩 1 格，保护形同虚设。 */
+    const cellGap = Math.max(20, (opts && opts.gapMin) || 20);
+    const tableyCount = rawLines.filter(l => countCells(l, cellGap) >= 3).length;
+    if (tableyCount >= Math.max(6, Math.round(rawLines.length * 0.35))) {
+      const all = mkLineRegion(initialLines, 0, true);
+      if (all && all.lines.length) return [all];
+    }
+
     // 在"片段级"找竖直走廊：分栏排版里，中缝上横跨的片段极少（通常只有通栏标题/公式）。
     /* 先试"窄边注栏切分"：对 MDPI 这类「宽正文 + 窄左边注」最可靠。
      *
@@ -722,11 +736,43 @@
     return analyzePage(lines.reduce((a, l) => a.concat(l.items), []), opts);
   }
 
+  /**
+   * 稳健的栏目横向范围：用"行左起点的众数"定左边界，再用靠近众数的行
+   * 的右端点 90 分位定右边界。
+   *
+   * 为什么不用 min/max：期刊页底部常有一条横跨整页的页脚（跑页 + 网址），
+   * 它会把"正文栏"的包围盒撑到整页宽，下游据此判成"通栏"→ 双栏被拍平
+   * （真实故障：Frontiers 论文左窄右宽两栏变成一大段）。
+   */
+  function robustSpan(lines) {
+    const ls = (lines || []).filter(l => l && (l.x1 - l.x0) > 0);
+    if (!ls.length) return { x0: 0, x1: 0, width: 0 };
+    const bin = 4;
+    const votes = Object.create(null);
+    for (const l of ls) {
+      const k = Math.round(l.x0 / bin);
+      votes[k] = (votes[k] || 0) + 1;
+    }
+    let bestK = null, bestV = -1;
+    for (const k in votes) {
+      const v = votes[k];
+      if (v > bestV || (v === bestV && Number(k) < Number(bestK))) { bestV = v; bestK = Number(k); }
+    }
+    const left = bestK * bin;
+    const near = ls.filter(l => Math.abs(l.x0 - left) <= Math.max(bin * 2, (l.size || 10) * 2.5));
+    if (!near.length) near.push.apply(near, ls);
+    const rights = near.map(l => l.x1).sort((a, b) => a - b);
+    const x1 = rights[Math.min(rights.length - 1, Math.floor(rights.length * 0.9))];
+    const x0 = Math.min(left, x1);
+    return { x0: x0, x1: Math.max(x0, x1), width: Math.max(0, x1 - x0) };
+  }
+
   function mkLineRegion(lines, depth, spanning) {
     const items = lines.reduce((a, l) => a.concat(l.items), []);
     const box = items.length ? unionBox(items) : { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const span = robustSpan(lines);
     return {
-      lines: lines, items: items, box: box, depth: depth || 0,
+      lines: lines, items: items, box: box, span: span, depth: depth || 0,
       spanning: !!spanning, columnCount: 1,
       width: box.x1 - box.x0, height: box.y1 - box.y0
     };
@@ -801,23 +847,38 @@
      * ------------------------------------------------------------------ */
     if (opts.strictProse !== false) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
-      if (maxCellLen > (opts.maxCellChars || 42)) return null;
+      if (maxCellLen > (opts.maxCellChars || 56)) return null;
       if (rowsCells.length > (opts.maxTableRows || 80)) return null;
     }
 
-    // 列边界聚类：用所有单元格的左边界
-    const lefts = [];
-    for (const cells of rowsCells) for (const c of cells) lefts.push(c[0].x0);
-    lefts.sort((a, b) => a - b);
-    const clusters = [];
-    for (const x of lefts) {
-      const last = clusters[clusters.length - 1];
-      if (last && Math.abs(last.mean - x) <= Math.max(4, (opts.tol || 6))) {
-        last.vals.push(x); last.mean = last.vals.reduce((a, b) => a + b, 0) / last.vals.length;
-      } else clusters.push({ mean: x, vals: [x] });
+    /* 找列分界（关键）：表格里的数字/短词大多是**居中**排的，
+     * 同列各行的"左边界"会随内容长短左右漂（实测一行 64、一行 72、一行 89），
+     * 按左边界聚类会把 7 列裂成 15 列，网格填充率掉到 0.38 而被拒。
+     * 稳定的量是"列与列之间的空档"：同一处分界在每行都出现在同一 x 附近。
+     * 所以先按"空档中点"聚类求分界，再由分界切列。 */
+    const bis = [];
+    for (const cells of rowsCells) {
+      for (let k = 1; k < cells.length; k++) {
+        const right = cells[k - 1][cells[k - 1].length - 1].x1;
+        const left = cells[k][0].x0;
+        if (left - right > 0) bis.push((right + left) / 2);
+      }
     }
-    const colCount = clusters.length;
-    if (colCount < minCols) return null;
+    bis.sort((a, b) => a - b);
+    const bounds = [];
+    const tol = Math.max(6, (opts.tol || 8));
+    for (const x of bis) {
+      const last = bounds[bounds.length - 1];
+      if (last && Math.abs(last.mean - x) <= tol) {
+        last.vals.push(x); last.mean = last.vals.reduce((a, b) => a + b, 0) / last.vals.length;
+      } else bounds.push({ mean: x, vals: [x] });
+    }
+    /* 只保留"多数行都在这里分界"的边界，避免个别长格子造出假列 */
+    const minSupport = Math.max(2, Math.round(rowsCells.length * 0.25));
+    const walls = bounds.filter(b => b.vals.length >= minSupport).map(b => b.mean);
+    walls.sort((a, b) => a - b);
+    const colCount = walls.length + 1;
+    if (walls.length < minCols - 1) return null;
     // 列数必须 ≥ 每行平均列块数
     const avgCells = rowsCells.reduce((a, c) => a + c.length, 0) / rowsCells.length;
     if (avgCells < minCols) return null;
@@ -829,17 +890,20 @@
     const multiRows = counts.filter(c => c >= minCols).length;
     if (multiRows < Math.max(minRows, Math.ceil(rowsCells.length * 0.75))) return null;
 
-    // 按列中心分配单元格
+    // 按"格子中心落在哪个列区间"分配单元格
     const grid = [];
     let avgAligned = 0;
     for (const cells of rowsCells) {
       const row = new Array(colCount).fill(null);
       let aligned = 0;
       for (const c of cells) {
-        const cx = c[0].x0;
-        let bi = 0, bd = Infinity;
-        clusters.forEach((cl, i) => { const d = Math.abs(cl.mean - cx); if (d < bd) { bd = d; bi = i; } });
-        if (bd <= Math.max(6, (opts.tol || 6))) aligned++;
+        const c0 = c[0].x0, c1 = c[c.length - 1].x1;
+        const cxc = (c0 + c1) / 2;
+        let bi = 0;
+        while (bi < walls.length && cxc > walls[bi]) bi++;
+        /* 中心落在分界附近不算"对齐"，但表格里的合并单元格只有一格跨几列，
+         * 这里不做合并还原，退而按中心归列。 */
+        if (bi < colCount) aligned++;
         if (!row[bi]) row[bi] = c; else row[bi] = row[bi].concat(c);
       }
       avgAligned += aligned / cells.length;
@@ -851,9 +915,9 @@
     let empty = 0;
     for (const row of grid) for (let i = 0; i < colCount; i++) if (!row[i]) empty++;
     const fillRatio = 1 - empty / (grid.length * colCount);
-    if (fillRatio < 0.6) return null;
+    if (fillRatio < 0.55) return null;
 
-    return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio };
+    return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio, walls };
   }
 
   /* ---------------------------------------------------------------- 分栏阅读顺序
@@ -1071,7 +1135,7 @@
     EPS, width, height, centerX, centerY, unionBox, overlap1d, crossingCount,
     groupLines, lineMaxGap, lineGaps, findVerticalGutters, findColumnCorridor, splitMarginalColumn, splitMarginalByWidth, splitWideGapLines, percentile,
     findGutterByCoverage, columnBands, orderByColumns,
-    analyzePage, analyzeLines, mkLineRegion, regionize, orderRegionsByFlow,
+    analyzePage, analyzeLines, mkLineRegion, robustSpan, regionize, orderRegionsByFlow,
     detectTable
   };
 });

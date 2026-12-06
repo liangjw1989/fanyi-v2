@@ -225,6 +225,27 @@ console.log('\n[2] translateIR（逐段兜底 + 引擎保留标记）');
     ok('skipRefs:false 时参考文献也翻', st2.skippedRefs === 0 && f2.calls.map(c => String(c.text)).join(' ').indexOf('J Androl') >= 0);
   }
 
+  /* -------- 7) 模型"没翻译、只回了句话"时必须保留原文（looksMeta） -------- */
+  console.log('\n[7] 模型自述/指令不得写进正文（looksMeta）');
+  {
+    const sb7 = makeSandbox(); loadModules(sb7, MODS);
+    const tr7 = sb7.LingyiTranslate;
+    ok('导出 looksMeta', typeof tr7.looksMeta === 'function');
+    if (typeof tr7.looksMeta === 'function') {
+      ok('认出"请提供需要翻译的文献片段…"',
+        tr7.looksMeta('请提供需要翻译的文献片段（含 ##V 数字 ## 标记与占位符），我会按照格式输出译文。'));
+      ok('认出"Please provide the text"', tr7.looksMeta('Please provide the text to translate.'));
+      ok('认出"我需要原文片段"', tr7.looksMeta('我需要原文片段才能继续。'));
+      ok('正常译文不误判', !tr7.looksMeta('男性不育是一个全球性的健康问题。'));
+      ok('正常译文提到"请提供"以外的动词不误判', !tr7.looksMeta('该研究提供了新的证据［3］。'));
+      ok('null 安全', tr7.looksMeta(null) === false && tr7.looksMeta('') === false);
+    }
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'translate.js'), 'utf8');
+    ok('回写前有 looksMeta 拦截分支', /else if \(looksMeta\(text\)\)/.test(src));
+    ok('统计透出 stat.metaRejected', /stat\.metaRejected/.test(src));
+    ok('导出表里带 looksMeta', /cleanLeftovers, looksMeta,/.test(src));
+  }
+
   console.log('\n结果：通过 ' + pass + ' 项，失败 ' + fail + ' 项');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });

@@ -40,7 +40,7 @@
     if (!D) throw new Error('缺少 docx 库，无法生成 Word 文档');
     const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
       WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak,
-      Header, Footer, PageNumber } = D;
+      Header, Footer, PageNumber, Column, ColumnBreak } = D;
 
     const bodySize = opts.bodySize || ir.bodySize || 10.5;
     const pageW = ir.page.width, pageH = ir.page.height;
@@ -180,9 +180,36 @@
       })]
     });
 
-    const sectionProps = (cols) => {
+    /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
+     * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，
+     * MDPI 边注约 2:8），等宽分栏会把比例完全改掉，于是"左右比例有欠缺"。
+     * Word 里用 w:cols 的 w:col 子项写出每栏宽度（twips）。 */
+    const colWeights = (weights, count) => {
+      if (!weights || !weights.length || weights.length !== count) return null;
+      const tot = weights.reduce((s, w) => s + (Number(w) > 0 ? Number(w) : 0), 0);
+      if (!(tot > 0)) return null;
+      const max = Math.max.apply(null, weights), min = Math.min.apply(null, weights);
+      if (!(max > 0) || (max - min) / max < 0.08) return null;   // 几乎等宽就不用写死
+      return weights.map(w => (Number(w) > 0 ? Number(w) : 1));
+    };
+
+    const sectionProps = (cols, weights) => {
       const props = { type: 'continuous', page: pageProps };
-      if (cols >= 2) props.column = { count: cols, space: Math.round(12 * TWIP_PER_PT), separate: false };
+      if (cols >= 2) {
+        const space = Math.round(12 * TWIP_PER_PT);
+        const w = (Column ? colWeights(weights, cols) : null);
+        if (w) {
+          const total = Math.round(contentW * TWIP_PER_PT);
+          const avail = Math.max(cols * 600, total - space * (cols - 1));
+          const tot = w.reduce((s, x) => s + x, 0);
+          props.column = {
+            count: cols, space: space, separate: false, equalWidth: false,
+            children: w.map(x => new Column({ width: Math.max(600, Math.round(avail * x / tot)) }))
+          };
+        } else {
+          props.column = { count: cols, space: space, separate: false };
+        }
+      }
       const h = makeHeader();
       /* 注意：docx 库要求 headers/footers 挂在"节对象"顶层，
        * 放进 properties 里会被静默丢弃（生成的 docx 里连 header1.xml 都没有）。 */
@@ -193,9 +220,14 @@
 
     let children = [];                  // 当前节的内容
     const sections = [];                // 按文档顺序排的节
+    /* 原 PDF 的分页用"节分隔符"实现，不用空的 PageBreak 段落：
+     * 段落式分页在双栏节之后会多顶出一张空白页（实测 2 页的论文变成 4 页，
+     * 第 2 页整页空白）。改成"下一节从新页开始"，分页位置精确且不产生空页。 */
+    let nextPagePending = false;
     /* 统一出口：把"节内容 + 页眉页脚"组装成 docx 的 section 对象 */
-    const mkSection = (cols, kids) => {
-      const props = sectionProps(cols);
+    const mkSection = (cols, kids, weights) => {
+      const props = sectionProps(cols, weights);
+      if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }
       const sec = { properties: props, children: kids };
       if (props.headers) { sec.headers = props.headers; delete props.headers; }
       if (props.footers) { sec.footers = props.footers; delete props.footers; }
@@ -216,7 +248,9 @@
         return;
       }
       if (b.type === 'pagebreak') {
-        cur().push(new Paragraph({ children: [new PageBreak()] }));
+        /* 先收尾当前节，再让"下一节"从新页开始（见 nextPagePending 注释） */
+        flushSection(0);
+        nextPagePending = true;
         return;
       }
       if (b.type === 'container') {
@@ -229,11 +263,19 @@
         if (cols.length >= 2) {
           const inner = [];
           collectorStack.push(inner);
-          cols.forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
+          cols.forEach((g, gi) => {
+            (g.blocks || []).forEach(cb => emit(cb));
+            /* 栏与栏之间必须显式分栏：Word 的连续分节是"装满一栏再换下一栏"，
+             * 不打断的话上一栏的剩余内容会接着写到下一栏顶部，把两栏内容搅在一起
+             * （真实故障：侧栏的标题/作者被挤到左栏底部，正文却从右栏中间开始）。 */
+            if (gi < cols.length - 1 && ColumnBreak) {
+              inner.push(new Paragraph({ children: [new ColumnBreak()] }));
+            }
+          });
           collectorStack.pop();
           if (inner.length) {
             flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
-            sections.push(mkSection(cols.length, inner));
+            sections.push(mkSection(cols.length, inner, cols.map(g => g.width)));
           }
           return;
         }
