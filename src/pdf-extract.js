@@ -417,7 +417,12 @@
       });
       // 双重文字层去重是"有风险但有用"的启发式，默认关闭，可在调用时打开
       const deduped = opts.dedupeTextLayers ? dedupeTextLayers(filtered.items) : filtered.items;
+      /* y 轴方向：pdf.js 的 TextItem 不带 pageHeight 时，makeItem 保留
+       * transform[5]（PDF 用户空间，y 轴向上）；只有带 pageHeight 的"合成向量"
+       * 才会被换算成 y 轴向下。方向记在页上，交给 layout 决定排序方式。 */
+      const yUp = !textContent.items.some(it => it && it.pageHeight != null);
       pages.push({
+        yUp: yUp,
         number: p, width: viewport.width, height: viewport.height,
         items: normalizePageCoords(deduped, viewport.width, viewport.height),
         medianSize: filtered.medianSize,
@@ -469,7 +474,7 @@
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
         return;
       }
-      const regions = layout.analyzePage(pg.items, {});
+      const regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false });
       /* 汇总本页所有区域的行与分栏，供诊断使用。
        * 注意：layout 的行对象字段是 x0/y0/x1/y1（不是 x/y/leftEdge），
        * 之前取错字段导致诊断报告里所有坐标都是 0。 */

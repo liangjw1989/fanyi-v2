@@ -132,7 +132,12 @@ console.log('\n=== 6) 源码护栏 ===');
   const rp = fs.readFileSync(path.join(SRC, 'render-pdf-inplace.js'), 'utf8');
   check('导出 orderByColumns / columnBands / findGutterByCoverage',
     /orderByColumns/.test(src) && /columnBands/.test(src) && /findGutterByCoverage/.test(src));
-  check('analyzePage 在走廊之前先试按带分栏', /const banded = columnBands\(initialLines, contentW\);/.test(src));
+  check('analyzePage 在走廊之前先试按带分栏', /let banded = columnBands\(initialLines, contentW/.test(src));
+  check('拆行后判不出走廊时退回拆行前的行再判一次',
+    /if \(!banded\) banded = columnBands\(rawLines, contentW, opts\)/.test(src));
+  check('跨栏拼接行按 item 归属拆回左右栏（不是当通栏分隔带）',
+    /const gmid = \(g0 \+ g1\) \/ 2/.test(src) && /function stitches|const stitches = /.test(src));
+  check('y 轴方向可显式声明（合成向量带 pageHeight 时 y 向下）', /opts\.yUp === false/.test(src) && /yUp: pg\.yUp !== false/.test(fs.readFileSync(path.join(SRC, 'pdf-extract.js'), 'utf8')));
   check('buildBlocks 用 orderByColumns 决定阅读顺序', /L\.orderByColumns\(rawLines, p\.width\)/.test(rp));
   check('行访问器兼容 x0/y0 与 x/y 两种字段', /function gx\(l\)/.test(src) && /function gy\(l\)/.test(src));
   check('排序方向是 y 递减（PDF y 轴向上）', /function byTop\(a, b\) \{\s*return \(gy\(b\) - gy\(a\)\)/.test(src));

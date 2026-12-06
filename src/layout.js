@@ -474,18 +474,17 @@
      * 正文与版权声明逐段交替。
      *
      * 优先用「按行宽」判据（几何硬条件），失败再退回「按行首 x 聚类」。 */
-    let marginal = splitMarginalByWidth(initialLines, contentW, opts);
-    if (!marginal) marginal = splitMarginalColumn(initialLines, opts);
-    if (marginal && marginal[0].length && marginal[1].length) {
-      return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
-    }
 
     /* 先试"按带分栏"：通栏行（标题/摘要/图注）当分界，带内先读左栏再读右栏。
      *
      * 为什么要在走廊之前：走廊要求贯穿整页，"顶部通栏 + 下方双栏"的期刊首页
      * 永远找不到贯穿走廊。找不到就直接退回"整页单栏"，正文按 y 排序后左右栏
      * 逐行交替（真实故障：一句话的左半句在左栏、右半句在右栏）。 */
-    const banded = columnBands(initialLines, contentW);
+    let banded = columnBands(initialLines, contentW, opts);
+    /* 拆宽空档行之后，个别"横跨走廊但只差一点"的行会让走廊覆盖率统计失败
+     * （参考文献页的悬挂缩进就是这样）。此时退回拆行前的行再判一次——columnBands
+     * 内部有按走廊拆分拼接行的逻辑，能把 groupLines 并起来的跨栏行拆回两栏。 */
+    if (!banded) banded = columnBands(rawLines, contentW, opts);
     if (banded) {
       const out = [];
       for (const band of banded.bands) {
@@ -501,6 +500,17 @@
       }
       if (out.length >= 2) return out;
     }
+
+    /* 窄边注栏版式（MDPI 等）：正文宽、边注窄，按行宽切分还原成两栏。
+     * 放在"按带分栏"之后：按带分栏只认"两侧都接近半版"的真双栏，
+     * 不会抢走这种边注版式；反过来若它排在前面，真双栏页的左栏会被当成
+     * 边注、右栏并进正文（实测参考文献页整页左右交替成一句话）。 */
+    let marginal = splitMarginalByWidth(initialLines, contentW, opts);
+    if (!marginal) marginal = splitMarginalColumn(initialLines, opts);
+    if (marginal && marginal[0].length && marginal[1].length) {
+      return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
+    }
+
 
     const corridor = findColumnCorridor(items, opts);
     if (!corridor) {
@@ -925,16 +935,57 @@
    * 返回 { gutter: [x0,x1], bands: [{ kind:'span'|'cols', lines:[], left:[], right:[] }] }
    * 不满足"确实存在双栏"的条件时返回 null（调用方保持原逻辑）。
    */
-  function columnBands(lines, contentW) {
+  function columnBands(lines, contentW, opts) {
+    /* y 轴方向：真实 pdf.js 的 TextItem 没有 pageHeight 字段，transform[5] 就是
+     * PDF 用户空间坐标（y 轴向上，数值越大越靠上）；而 test/samples 里那些
+     * "合成向量"带了 pageHeight，makeItem 会换算成 y 轴向下。两种数据同时存在，
+     * 所以用 opts.yUp === false 显式声明"这份数据 y 向下"，内部统一翻成 y 向上
+     * 再按 y 递减排序，否则整页顺序会上下颠倒。 */
+    const yUp = !(opts && opts.yUp === false);
+    let maxY = -Infinity;
+    for (const l of (lines || [])) { const v = gy(l); if (v > maxY) maxY = v; }
     const arr = (lines || [])
       .filter(l => l && gx(l) != null && l.x1 != null && gx(l) != null)
-      .map(l => ({ ref: l, x: gx(l), x1: l.x1, y: gy(l), size: l.size }))
+      .map(l => ({ ref: l, x: gx(l), x1: l.x1, y: yUp ? gy(l) : (maxY - gy(l)), size: l.size }))
       .filter(l => l.x1 > l.x + 1)
       .sort(byTop);
     if (arr.length < 8) return null;
     const gutter = findGutterByCoverage(arr, contentW);
     if (!gutter) return null;
     const g0 = gutter[0], g1 = gutter[1];
+
+    /* 跨栏拼接行：groupLines 按基线成行，同一高度上的左栏行与右栏行会被并成
+     * 一整行（参考文献页尤其明显）。这类行在走廊区间里没有任何 item 真正压着，
+     * 只有一段空档；真正的通栏行（标题/摘要）一定有 item 连续压过走廊。
+     * 所以按 item 归属把它拆回左右两栏，而不是当成通栏分隔带。 */
+    const gmid = (g0 + g1) / 2;
+    const stitches = (e) => {
+      if (!(e.x < g0 - 1 && e.x1 > g1 + 1)) return null;
+      const line = e.ref;
+      const items = (line && line.items) || [];
+      if (!items.length) return null;
+      const touches = items.some(it => it && it.x0 != null && it.x1 != null && it.x0 < g1 && it.x1 > g0);
+      if (touches) return null;
+      const Ls = items.filter(it => it && it.x1 != null && it.x1 <= gmid + 0.5);
+      const Rs = items.filter(it => it && it.x0 != null && it.x0 >= gmid - 0.5);
+      if (!Ls.length || !Rs.length) return null;
+      const piece = (picks) => {
+        const px0 = Math.min.apply(null, picks.map(i => i.x0));
+        const px1 = Math.max.apply(null, picks.map(i => i.x1));
+        const ref = {
+          items: picks, x0: px0, x1: px1, size: e.size,
+          y0: (line.y0 != null ? line.y0 : e.y), y1: (line.y1 != null ? line.y1 : e.y),
+          cy: (line.cy != null ? line.cy : e.y), gaps: []
+        };
+        return { ref: ref, x: px0, x1: px1, y: e.y, size: e.size };
+      };
+      return [piece(Ls), piece(Rs)];
+    };
+    const arr2 = [];
+    for (const e of arr) {
+      const sp = stitches(e);
+      if (sp) { arr2.push(sp[0]); arr2.push(sp[1]); } else arr2.push(e);
+    }
 
     const bands = [];
     let cur = null;
@@ -955,7 +1006,7 @@
       cur = null;
     };
 
-    for (const l of arr) {
+    for (const l of arr2) {
       const spans = (l.x < g0 - 1) && (l.x1 > g1 + 1);
       const left = (l.x1 <= g0 + 1);
       const right = (l.x >= g1 - 1);
@@ -973,17 +1024,22 @@
     flushCols(); flushSpan();
 
     /* 验收：至少一个带是"两侧都有实质内容"的双栏带 */
+    /* 对称性门槛（比绝对宽度可靠）：真正的双栏左右差不多宽（实测 238/239 ≈ 1.0），
+     * 而 MDPI 那种"窄左边注 + 宽正文"的边注栏只有正文的约 0.3 —— 那种版式必须
+     * 留给 splitMarginalByWidth 还原成窄栏，否则 Word 里栏宽比例会错。 */
+    const sideW = (ls) => ls.length ? (Math.max.apply(null, ls.map(l => l.x1)) - Math.min.apply(null, ls.map(l => l.x))) : 0;
     const okBand = bands.some(b => b.kind === 'cols' &&
       b.left.length >= 4 && b.right.length >= 4 &&
-      Math.min(b.left.length, b.right.length) / (b.left.length + b.right.length) >= 0.2);
+      Math.min(b.left.length, b.right.length) / (b.left.length + b.right.length) >= 0.2 &&
+      Math.min(sideW(b.left), sideW(b.right)) / Math.max(1, Math.max(sideW(b.left), sideW(b.right))) >= 0.55);
     if (!okBand) return null;
     return { gutter: gutter, bands: bands };
   }
 
   /** 按"带 → 先左栏后右栏"的顺序重排页面所有行。找不到双栏时按 y 排序。 */
-  function orderByColumns(lines, contentW) {
+  function orderByColumns(lines, contentW, opts) {
     const arr = (lines || []).slice();
-    const cb = columnBands(arr, contentW);
+    const cb = columnBands(arr, contentW, opts);
     if (!cb) return arr.sort(byTop);
     const out = [];
     for (const band of cb.bands) {

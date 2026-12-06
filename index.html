@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.4
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.5
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -1297,18 +1297,17 @@
      * 正文与版权声明逐段交替。
      *
      * 优先用「按行宽」判据（几何硬条件），失败再退回「按行首 x 聚类」。 */
-    let marginal = splitMarginalByWidth(initialLines, contentW, opts);
-    if (!marginal) marginal = splitMarginalColumn(initialLines, opts);
-    if (marginal && marginal[0].length && marginal[1].length) {
-      return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
-    }
 
     /* 先试"按带分栏"：通栏行（标题/摘要/图注）当分界，带内先读左栏再读右栏。
      *
      * 为什么要在走廊之前：走廊要求贯穿整页，"顶部通栏 + 下方双栏"的期刊首页
      * 永远找不到贯穿走廊。找不到就直接退回"整页单栏"，正文按 y 排序后左右栏
      * 逐行交替（真实故障：一句话的左半句在左栏、右半句在右栏）。 */
-    const banded = columnBands(initialLines, contentW);
+    let banded = columnBands(initialLines, contentW, opts);
+    /* 拆宽空档行之后，个别"横跨走廊但只差一点"的行会让走廊覆盖率统计失败
+     * （参考文献页的悬挂缩进就是这样）。此时退回拆行前的行再判一次——columnBands
+     * 内部有按走廊拆分拼接行的逻辑，能把 groupLines 并起来的跨栏行拆回两栏。 */
+    if (!banded) banded = columnBands(rawLines, contentW, opts);
     if (banded) {
       const out = [];
       for (const band of banded.bands) {
@@ -1324,6 +1323,17 @@
       }
       if (out.length >= 2) return out;
     }
+
+    /* 窄边注栏版式（MDPI 等）：正文宽、边注窄，按行宽切分还原成两栏。
+     * 放在"按带分栏"之后：按带分栏只认"两侧都接近半版"的真双栏，
+     * 不会抢走这种边注版式；反过来若它排在前面，真双栏页的左栏会被当成
+     * 边注、右栏并进正文（实测参考文献页整页左右交替成一句话）。 */
+    let marginal = splitMarginalByWidth(initialLines, contentW, opts);
+    if (!marginal) marginal = splitMarginalColumn(initialLines, opts);
+    if (marginal && marginal[0].length && marginal[1].length) {
+      return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
+    }
+
 
     const corridor = findColumnCorridor(items, opts);
     if (!corridor) {
@@ -1748,16 +1758,57 @@
    * 返回 { gutter: [x0,x1], bands: [{ kind:'span'|'cols', lines:[], left:[], right:[] }] }
    * 不满足"确实存在双栏"的条件时返回 null（调用方保持原逻辑）。
    */
-  function columnBands(lines, contentW) {
+  function columnBands(lines, contentW, opts) {
+    /* y 轴方向：真实 pdf.js 的 TextItem 没有 pageHeight 字段，transform[5] 就是
+     * PDF 用户空间坐标（y 轴向上，数值越大越靠上）；而 test/samples 里那些
+     * "合成向量"带了 pageHeight，makeItem 会换算成 y 轴向下。两种数据同时存在，
+     * 所以用 opts.yUp === false 显式声明"这份数据 y 向下"，内部统一翻成 y 向上
+     * 再按 y 递减排序，否则整页顺序会上下颠倒。 */
+    const yUp = !(opts && opts.yUp === false);
+    let maxY = -Infinity;
+    for (const l of (lines || [])) { const v = gy(l); if (v > maxY) maxY = v; }
     const arr = (lines || [])
       .filter(l => l && gx(l) != null && l.x1 != null && gx(l) != null)
-      .map(l => ({ ref: l, x: gx(l), x1: l.x1, y: gy(l), size: l.size }))
+      .map(l => ({ ref: l, x: gx(l), x1: l.x1, y: yUp ? gy(l) : (maxY - gy(l)), size: l.size }))
       .filter(l => l.x1 > l.x + 1)
       .sort(byTop);
     if (arr.length < 8) return null;
     const gutter = findGutterByCoverage(arr, contentW);
     if (!gutter) return null;
     const g0 = gutter[0], g1 = gutter[1];
+
+    /* 跨栏拼接行：groupLines 按基线成行，同一高度上的左栏行与右栏行会被并成
+     * 一整行（参考文献页尤其明显）。这类行在走廊区间里没有任何 item 真正压着，
+     * 只有一段空档；真正的通栏行（标题/摘要）一定有 item 连续压过走廊。
+     * 所以按 item 归属把它拆回左右两栏，而不是当成通栏分隔带。 */
+    const gmid = (g0 + g1) / 2;
+    const stitches = (e) => {
+      if (!(e.x < g0 - 1 && e.x1 > g1 + 1)) return null;
+      const line = e.ref;
+      const items = (line && line.items) || [];
+      if (!items.length) return null;
+      const touches = items.some(it => it && it.x0 != null && it.x1 != null && it.x0 < g1 && it.x1 > g0);
+      if (touches) return null;
+      const Ls = items.filter(it => it && it.x1 != null && it.x1 <= gmid + 0.5);
+      const Rs = items.filter(it => it && it.x0 != null && it.x0 >= gmid - 0.5);
+      if (!Ls.length || !Rs.length) return null;
+      const piece = (picks) => {
+        const px0 = Math.min.apply(null, picks.map(i => i.x0));
+        const px1 = Math.max.apply(null, picks.map(i => i.x1));
+        const ref = {
+          items: picks, x0: px0, x1: px1, size: e.size,
+          y0: (line.y0 != null ? line.y0 : e.y), y1: (line.y1 != null ? line.y1 : e.y),
+          cy: (line.cy != null ? line.cy : e.y), gaps: []
+        };
+        return { ref: ref, x: px0, x1: px1, y: e.y, size: e.size };
+      };
+      return [piece(Ls), piece(Rs)];
+    };
+    const arr2 = [];
+    for (const e of arr) {
+      const sp = stitches(e);
+      if (sp) { arr2.push(sp[0]); arr2.push(sp[1]); } else arr2.push(e);
+    }
 
     const bands = [];
     let cur = null;
@@ -1778,7 +1829,7 @@
       cur = null;
     };
 
-    for (const l of arr) {
+    for (const l of arr2) {
       const spans = (l.x < g0 - 1) && (l.x1 > g1 + 1);
       const left = (l.x1 <= g0 + 1);
       const right = (l.x >= g1 - 1);
@@ -1796,17 +1847,22 @@
     flushCols(); flushSpan();
 
     /* 验收：至少一个带是"两侧都有实质内容"的双栏带 */
+    /* 对称性门槛（比绝对宽度可靠）：真正的双栏左右差不多宽（实测 238/239 ≈ 1.0），
+     * 而 MDPI 那种"窄左边注 + 宽正文"的边注栏只有正文的约 0.3 —— 那种版式必须
+     * 留给 splitMarginalByWidth 还原成窄栏，否则 Word 里栏宽比例会错。 */
+    const sideW = (ls) => ls.length ? (Math.max.apply(null, ls.map(l => l.x1)) - Math.min.apply(null, ls.map(l => l.x))) : 0;
     const okBand = bands.some(b => b.kind === 'cols' &&
       b.left.length >= 4 && b.right.length >= 4 &&
-      Math.min(b.left.length, b.right.length) / (b.left.length + b.right.length) >= 0.2);
+      Math.min(b.left.length, b.right.length) / (b.left.length + b.right.length) >= 0.2 &&
+      Math.min(sideW(b.left), sideW(b.right)) / Math.max(1, Math.max(sideW(b.left), sideW(b.right))) >= 0.55);
     if (!okBand) return null;
     return { gutter: gutter, bands: bands };
   }
 
   /** 按"带 → 先左栏后右栏"的顺序重排页面所有行。找不到双栏时按 y 排序。 */
-  function orderByColumns(lines, contentW) {
+  function orderByColumns(lines, contentW, opts) {
     const arr = (lines || []).slice();
-    const cb = columnBands(arr, contentW);
+    const cb = columnBands(arr, contentW, opts);
     if (!cb) return arr.sort(byTop);
     const out = [];
     for (const band of cb.bands) {
@@ -2843,7 +2899,12 @@
       });
       // 双重文字层去重是"有风险但有用"的启发式，默认关闭，可在调用时打开
       const deduped = opts.dedupeTextLayers ? dedupeTextLayers(filtered.items) : filtered.items;
+      /* y 轴方向：pdf.js 的 TextItem 不带 pageHeight 时，makeItem 保留
+       * transform[5]（PDF 用户空间，y 轴向上）；只有带 pageHeight 的"合成向量"
+       * 才会被换算成 y 轴向下。方向记在页上，交给 layout 决定排序方式。 */
+      const yUp = !textContent.items.some(it => it && it.pageHeight != null);
       pages.push({
+        yUp: yUp,
         number: p, width: viewport.width, height: viewport.height,
         items: normalizePageCoords(deduped, viewport.width, viewport.height),
         medianSize: filtered.medianSize,
@@ -2895,7 +2956,7 @@
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
         return;
       }
-      const regions = layout.analyzePage(pg.items, {});
+      const regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false });
       /* 汇总本页所有区域的行与分栏，供诊断使用。
        * 注意：layout 的行对象字段是 x0/y0/x1/y1（不是 x/y/leftEdge），
        * 之前取错字段导致诊断报告里所有坐标都是 0。 */
@@ -3419,7 +3480,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.4 | sha256:95596f5d26a3951b | 2026-12-05 -->
+<!-- build: v2.8.5 | sha256:eaf893f61b07db5a | 2026-12-06 -->
 </body></html>`;
   }
 
@@ -3725,10 +3786,29 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       });
     }
 
-    const children = [];
-    const pendingSections = [];         // 分栏节（container → Word 的 w:cols 节）
-    const collectorStack = [children];  // 当前输出收集器（栈顶）
-    const cur = () => collectorStack[collectorStack.length - 1];
+    /* 节属性：Word 的栏数由「节」控制。所有节都用 continuous（连续分节），
+     * 否则每个分栏容器都会另起一页，8 页的 PDF 会被撑成 20 多页。 */
+    const pageProps = {
+      size: { width: Math.round(pageW * TWIP_PER_PT), height: Math.round(pageH * TWIP_PER_PT) },
+      margin: {
+        top: Math.round(m[1] * TWIP_PER_PT), right: Math.round(m[2] * TWIP_PER_PT),
+        bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
+      }
+    };
+    const sectionProps = (cols) => {
+      const props = { type: 'continuous', page: pageProps };
+      if (cols >= 2) props.column = { count: cols, space: Math.round(12 * TWIP_PER_PT), separate: false };
+      return props;
+    };
+
+    let children = [];                  // 当前节的内容
+    const sections = [];                // 按文档顺序排的节
+    const flushSection = (cols) => {
+      if (children.length) sections.push({ properties: sectionProps(cols), children: children });
+      children = [];
+    };
+    const collectorStack = [];          // 当前输出收集器（栈顶），空栈时写 children
+    const cur = () => (collectorStack.length ? collectorStack[collectorStack.length - 1] : children);
     const emit = (b, inCell) => {
       if (b.type === 'hr') {
         cur().push(new Paragraph({
@@ -3753,7 +3833,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           collectorStack.push(inner);
           cols.forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
           collectorStack.pop();
-          if (inner.length) pendingSections.push({ children: inner, count: cols.length });
+          if (inner.length) {
+            flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
+            sections.push({ properties: sectionProps(cols.length), children: inner });
+          }
           return;
         }
         (b.columns || []).forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
@@ -3816,24 +3899,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
      *   · 每个"分栏容器"单独一节，并设置 column.count = 栏数
      *     → Word 里就是真正的双栏，而不是被拍平的单栏
      */
-    const pageProps = {
-      size: { width: Math.round(pageW * TWIP_PER_PT), height: Math.round(pageH * TWIP_PER_PT) },
-      margin: {
-        top: Math.round(m[1] * TWIP_PER_PT), right: Math.round(m[2] * TWIP_PER_PT),
-        bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
-      }
-    };
-    const sections = [{ properties: { page: pageProps }, children: children }];
-    for (const ps of pendingSections) {
-      sections.push({
-        properties: {
-          page: pageProps,
-          /* docx 库用 section 的 column 属性生成 w:cols（Word 的分栏） */
-          column: { count: ps.count, space: Math.round(12 * TWIP_PER_PT), separate: false }
-        },
-        children: ps.children
-      });
-    }
+    flushSection(0);
 
     const doc = new Document({
       creator: '灵译',
@@ -6181,7 +6247,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.4';
+  const VERSION = '2.8.5';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',

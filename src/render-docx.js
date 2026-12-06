@@ -136,10 +136,29 @@
       });
     }
 
-    const children = [];
-    const pendingSections = [];         // 分栏节（container → Word 的 w:cols 节）
-    const collectorStack = [children];  // 当前输出收集器（栈顶）
-    const cur = () => collectorStack[collectorStack.length - 1];
+    /* 节属性：Word 的栏数由「节」控制。所有节都用 continuous（连续分节），
+     * 否则每个分栏容器都会另起一页，8 页的 PDF 会被撑成 20 多页。 */
+    const pageProps = {
+      size: { width: Math.round(pageW * TWIP_PER_PT), height: Math.round(pageH * TWIP_PER_PT) },
+      margin: {
+        top: Math.round(m[1] * TWIP_PER_PT), right: Math.round(m[2] * TWIP_PER_PT),
+        bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
+      }
+    };
+    const sectionProps = (cols) => {
+      const props = { type: 'continuous', page: pageProps };
+      if (cols >= 2) props.column = { count: cols, space: Math.round(12 * TWIP_PER_PT), separate: false };
+      return props;
+    };
+
+    let children = [];                  // 当前节的内容
+    const sections = [];                // 按文档顺序排的节
+    const flushSection = (cols) => {
+      if (children.length) sections.push({ properties: sectionProps(cols), children: children });
+      children = [];
+    };
+    const collectorStack = [];          // 当前输出收集器（栈顶），空栈时写 children
+    const cur = () => (collectorStack.length ? collectorStack[collectorStack.length - 1] : children);
     const emit = (b, inCell) => {
       if (b.type === 'hr') {
         cur().push(new Paragraph({
@@ -164,7 +183,10 @@
           collectorStack.push(inner);
           cols.forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
           collectorStack.pop();
-          if (inner.length) pendingSections.push({ children: inner, count: cols.length });
+          if (inner.length) {
+            flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
+            sections.push({ properties: sectionProps(cols.length), children: inner });
+          }
           return;
         }
         (b.columns || []).forEach(g => (g.blocks || []).forEach(cb => emit(cb)));
@@ -227,24 +249,7 @@
      *   · 每个"分栏容器"单独一节，并设置 column.count = 栏数
      *     → Word 里就是真正的双栏，而不是被拍平的单栏
      */
-    const pageProps = {
-      size: { width: Math.round(pageW * TWIP_PER_PT), height: Math.round(pageH * TWIP_PER_PT) },
-      margin: {
-        top: Math.round(m[1] * TWIP_PER_PT), right: Math.round(m[2] * TWIP_PER_PT),
-        bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
-      }
-    };
-    const sections = [{ properties: { page: pageProps }, children: children }];
-    for (const ps of pendingSections) {
-      sections.push({
-        properties: {
-          page: pageProps,
-          /* docx 库用 section 的 column 属性生成 w:cols（Word 的分栏） */
-          column: { count: ps.count, space: Math.round(12 * TWIP_PER_PT), separate: false }
-        },
-        children: ps.children
-      });
-    }
+    flushSection(0);
 
     const doc = new Document({
       creator: '灵译',
