@@ -244,6 +244,9 @@
   /* -------------------------------------------------------------- 行 → 段落 */
 
   const PARA_END = /[。！？；.!?;:：]["'”’)\]]?$/;
+  /* 摘要/关键词这类标签行：英文有词边界，中文没有，所以分开写 */
+  const LABEL_LINE = /^\s*(?:keywords?|key\s*words|abstract|highlights?)\b/i;
+  const LABEL_LINE_CN = /^\s*(?:关键词|关键字|摘要|引言|前言)\s*[:：]?/;
   const CJK_CHAR = /[\u2E80-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/;
 
   function linesToDocText(items) {
@@ -280,6 +283,9 @@
         if (leftEdge - cur.leftEdge > ln.size * 0.6) newPara = true;
         // 字号突变（标题→正文）→ 新段落
         if (Math.abs(ln.size - cur.size) > Math.max(1.2, cur.size * 0.12)) newPara = true;
+        /* "Keywords / Abstract / 摘要 / 关键词"这类标签行必须自成一段，
+         * 否则会被并入上一段末尾（原文里它们是独立的一行块）。 */
+        if (LABEL_LINE.test(text) || LABEL_LINE_CN.test(text)) newPara = true;
       }
       if (newPara) {
         cur = { lines: [ln], leftEdge: leftEdge, rightEdge: Math.max(...ln.items.map(it => it.x1)), size: ln.size, text: text };
@@ -530,10 +536,53 @@
       });
       // 同一"栏带"内的区域（左栏/右栏）合并成一个分栏容器，输出时才能保住双栏版式
       let pendingBand = null;
+      /* 期刊首页常在左栏底部放一小块"通讯作者邮箱 + 作者单位"，字号明显更小。
+       * 按栏阅读顺序会把它插在正文中间，读起来断开；这里把它挪到最后一栏末尾
+       * （视觉上仍在页脚附近，阅读顺序才连得上）。顺带丢掉孤零零的页码碎片。 */
+      const tidyGroups = (groups) => {
+        const notes = [];
+        const textOf = (b) => core.normSpace(core.runsToText(b.runs || []));
+        /* 先看这一带有几个"明显是注"的块（含邮箱 / 以 * † ‡ § 数字开头）：
+         * 一旦有，这一带的小字块就都算注（单位名称常常跟编号被拆成两块）。 */
+        let noteHits = 0;
+        groups.forEach(function (g) {
+          (g.blocks || []).forEach(function (b) {
+            const t = textOf(b);
+            if (!t || b.type !== 'paragraph') return;
+            if ((b.size || bodySize) <= bodySize * 0.9 && (/@/.test(t) || /^[*\u2020\u2021\u00a7\d]/.test(t))) noteHits++;
+          });
+        });
+        groups.forEach(function (g) {
+          const keep = [];
+          (g.blocks || []).forEach(function (b) {
+            /* 只有段落才参与"注块"判断；表格/图片/标题必须原样保留
+             * （表格的文字在单元格里，runs 为空，误判会把整张表丢掉）。 */
+            if (!b || b.type !== 'paragraph') { keep.push(b); return; }
+            const t = textOf(b);
+            if (!t) return;
+            if (/^[\d\s.\-–—]+$/.test(t) && (b.size || 0) <= bodySize * 0.8) return;
+            const small = (b.size || bodySize) <= bodySize * 0.9;
+            const looksNote = noteHits > 0 && b.type === 'paragraph' && small;
+            if (looksNote) { notes.push(b); return; }
+            keep.push(b);
+          });
+          g.blocks = keep;
+        });
+        if (notes.length) {
+          const last = groups[groups.length - 1];
+          if (last) last.blocks = (last.blocks || []).concat(notes);
+        }
+        return groups.filter(function (g) { return (g.blocks || []).length; });
+      };
       const flushBand = () => {
         if (!pendingBand) return;
         if (pendingBand.groups.length === 1) blocks.push(...pendingBand.groups[0].blocks);
-        else blocks.push({ id: core.uid('c'), type: 'container', columns: pendingBand.groups });
+        else {
+          const groups = tidyGroups(pendingBand.groups);
+          if (!groups.length) { pendingBand = null; return; }
+          if (groups.length === 1) blocks.push(...groups[0].blocks);
+          else blocks.push({ id: core.uid('c'), type: 'container', columns: groups });
+        }
         pendingBand = null;
       };
       regions.forEach(function (region) {

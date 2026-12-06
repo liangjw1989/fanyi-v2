@@ -184,6 +184,25 @@
    * 于是逐段兜底那条路的产出带着 "⟦1⟧" 一路进了 Word 正文 ——
    * 用户看到每个段落开头都有一个 ⟦1⟧（真实故障）。
    * 注意：不能碰占位符 ⟦P0⟧ / ⟦T1⟧，它们还要靠 glossary.restore 还原。 */
+  /* 兜底清理：模型偶尔会返回本段根本没出现过的占位符编号（例如整批里的
+   * ⟦P12⟧ 落到了只有 5 个符号的段落上），glossary.restore 认不出来就留在
+   * 译文中，用户会看到 "IVS⟦P12⟧T 多态性"。这里按编号尽力还原，编号不存在
+   * 就直接删掉占位符本身，绝不把 ⟦P12⟧ 这种垃圾留在正文里。 */
+  function cleanLeftovers(text, unit) {
+    if (text == null) return { text: text, hits: 0 };
+    const items = (unit && unit.items) || [];
+    let hits = 0;
+    const pick = (d) => {
+      const it = items[Number(d)];
+      return (it && it.text != null) ? it.text : '';
+    };
+    const out = String(text)
+      .replace(/\u27e6\s*([PT])(\d+)\s*\u27e7/g, function (m, kind, d) { hits++; return pick(d); })
+      .replace(/##\s*([PT])(\d+)\s*##/g, function (m, kind, d) { hits++; return pick(d); })
+      .replace(/\u27e6|\u27e7/g, '');
+    return { text: out, hits: hits };
+  }
+
   function stripSegMarkers(text) {
     if (text == null) return text;
     return String(text)
@@ -457,6 +476,9 @@
            *   一段都没翻却"顺利跑完"，最后报"没有任何译文"。） */
         } else {
           if (lost.length) stat.missingSymbols = stat.missingSymbols.concat(lost);
+          const cleaned = cleanLeftovers(text, u);
+          if (cleaned.hits) stat.leftoverPlaceholders = (stat.leftoverPlaceholders || 0) + cleaned.hits;
+          text = cleaned.text;
           core.applyTranslation(ir, u, text);
           tmStore(u, opts, text);
           stat.tmSaved++;
@@ -555,7 +577,7 @@
 
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
-    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers,
+    encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers,
     LANG_NAME, TENCENT_CODE
   };
 });

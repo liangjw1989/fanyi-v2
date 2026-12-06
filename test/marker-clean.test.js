@@ -165,6 +165,28 @@ console.log('\n[2] translateIR（逐段兜底 + 引擎保留标记）');
     ok('导出 stripSegMarkers 供复用', /stripSegMarkers,/.test(src));
   }
 
+  /* ---------------- 5) 残留占位符兜底：不把 ⟦P12⟧ 留在正文里 ---------------- */
+  console.log('\n[5] 残留占位符兜底（cleanLeftovers）');
+  {
+    const sb5 = makeSandbox(); loadModules(sb5, MODS);
+    const tr = sb5.LingyiTranslate;
+    const unit = { items: [{ ph: '\u27e6P0\u27e7', text: '8-' }] };
+    const r1 = tr.cleanLeftovers('IVS\u27e6P12\u27e7T 多态性', unit);
+    ok('本段没有的编号（P12）直接删掉，不留 ⟦⟧ 垃圾', !/[\u27e6\u27e7]/.test(r1.text) && r1.text.indexOf('P12') < 0);
+    ok('统计清理了几个占位符', r1.hits === 1);
+    const r2 = tr.cleanLeftovers('IVS\u27e6P0\u27e7T 多态性', unit);
+    ok('本段有的编号按原文还原', r2.text === 'IVS8-T 多态性');
+    const r3 = tr.cleanLeftovers('前提##P0##结论', unit);
+    ok('##P0## 形式也能还原', r3.text === '前提8-结论');
+    const r4 = tr.cleanLeftovers('甲乙\u27e7丙', { items: [] });
+    ok('孤立的右括号也清掉', r4.text === '甲乙丙');
+    ok('null 原样返回', tr.cleanLeftovers(null, unit).text === null);
+    const src = fs.readFileSync(path.join(SRC, 'translate.js'), 'utf8');
+    ok('回写前调用 cleanLeftovers', /const cleaned = cleanLeftovers\(text, u\);/.test(src));
+    ok('统计透出 stat.leftoverPlaceholders', /stat\.leftoverPlaceholders/.test(src));
+    ok('导出 cleanLeftovers 供复用', /cleanLeftovers,/.test(src));
+  }
+
   console.log('\n结果：通过 ' + pass + ' 项，失败 ' + fail + ' 项');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
