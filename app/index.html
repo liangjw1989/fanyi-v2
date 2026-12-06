@@ -271,6 +271,10 @@
         <input type="checkbox" id="optProtectSymbols" checked>
         保护数字 / 单位 / 上下标 / 希腊字母 / 参考文献编号（<b>强烈建议开启</b>）
       </label>
+      <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.4rem;">
+        <input type="checkbox" id="optSkipRefs" checked>
+        参考文献整段保留原文（<b>推荐开启</b>：引文作者/期刊名翻成中文夹英文反而更难看，也白烧额度）
+      </label>
       <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.6rem;">
         <input type="checkbox" id="optUseTM" checked>
         启用翻译记忆（同一内容只翻一次，改稿重译只翻改动段落）
@@ -386,7 +390,7 @@
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.6';
+  const VERSION = '2.8.7';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',
@@ -822,7 +826,7 @@
 
   /** 读取选项（符号保护、翻译记忆） */
   function loadOptions() {
-    let o = { protectSymbols: true, useTM: true, academicTerms: false };
+    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true };
     try {
       const raw = localStorage.getItem(LS_OPTS);
       if (raw) o = Object.assign(o, JSON.parse(raw));
@@ -1249,6 +1253,7 @@
         terms: terms,
         useTM: settings.useTM,
         protectSymbols: settings.protectSymbols,
+        skipRefs: settings.skipRefs !== false,
         onProgress: (done, total, msg) => {
           f.progress = 30 + Math.round(done / Math.max(1, total) * 50);
           f.message = msg;
@@ -1327,6 +1332,7 @@
       terms: terms,
       useTM: settings.useTM,
       protectSymbols: settings.protectSymbols,
+      skipRefs: settings.skipRefs !== false,
       onProgress: (done, total, msg) => {
         f.progress = 30 + Math.round(done / Math.max(1, total) * 55);
         f.message = msg;

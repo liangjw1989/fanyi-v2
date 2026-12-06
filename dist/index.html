@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.6
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.7
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -276,6 +276,10 @@
       <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.4rem;">
         <input type="checkbox" id="optProtectSymbols" checked>
         保护数字 / 单位 / 上下标 / 希腊字母 / 参考文献编号（<b>强烈建议开启</b>）
+      </label>
+      <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.4rem;">
+        <input type="checkbox" id="optSkipRefs" checked>
+        参考文献整段保留原文（<b>推荐开启</b>：引文作者/期刊名翻成中文夹英文反而更难看，也白烧额度）
       </label>
       <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.6rem;">
         <input type="checkbox" id="optUseTM" checked>
@@ -3529,7 +3533,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.6 | sha256:d218b25890f3203a | 2026-12-06 -->
+<!-- build: v2.8.7 | sha256:9a7755b8a4149df4 | 2026-12-06 -->
 </body></html>`;
   }
 
@@ -5919,6 +5923,32 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     return { text: out, hits: hits };
   }
 
+  /* 找出"参考文献"章节的块 id 集合（从标题起到文末）。
+   * 同时认 "References" "REFERENCES" "Bibliography" "Literature Cited"
+   * "参考文献" 以及带编号的 "7. References"。 */
+  const REF_HEAD_RE = /^\s*(?:\d+(\.\d+)*\.?\s*)?(?:references?|bibliography|literature\s+cited|works\s+cited|参考文献)\s*[:：]?\s*$/i;
+
+  function collectReferenceBlocks(ir) {
+    const ids = new Set();
+    let inRefs = false;
+    const blockText = (b) => (b && b.runs ? b.runs.map(r => r.t || '').join('') : '');
+    const scan = (blocks) => {
+      for (const b of blocks || []) {
+        if (!b) continue;
+        if (b.type === 'container') {
+          for (const col of b.columns || []) scan(col.blocks);
+          if (inRefs) ids.add(b.id);
+          continue;
+        }
+        const t = blockText(b);
+        if (!inRefs && REF_HEAD_RE.test(t)) { inRefs = true; ids.add(b.id); continue; }
+        if (inRefs) ids.add(b.id);
+      }
+    };
+    scan(ir && ir.blocks);
+    return ids;
+  }
+
   function stripSegMarkers(text) {
     if (text == null) return text;
     return String(text)
@@ -5982,10 +6012,23 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   async function translateIR(ir, opts) {
     opts = opts || {};
     const units = core.eachTextUnit(ir);
+
+    /* 参考文献列表：期刊名与作者名要不要翻，各家口味不同，但把
+     * "Asian J Androl. 2023;25(1):58–65" 翻成中文夹英文是最难看的，
+     * 也白烧额度（一篇论文的引文常占 30%+ 的字符）。
+     * 默认从 "References / 参考文献" 这个标题开始，到文末整段跳过。
+     * 想翻就传 skipRefs: false。 */
+    const skipIds = collectReferenceBlocks(ir);
+    if (opts.skipRefs !== false) {
+      for (const u of units) {
+        if (skipIds.has(u.blockId)) u.skipRefs = true;
+      }
+    }
     const stat = {
       total: units.length, translated: 0, fallback: 0, fromCache: 0,
       termsApplied: 0, symbols: 0, tmSaved: 0, missingSymbols: [], calls: 0,
-      markerLoss: 0, perSegmentFallback: 0, symbolRetries: 0, unitRetries: 0
+      markerLoss: 0, perSegmentFallback: 0, symbolRetries: 0, unitRetries: 0,
+      skippedRefs: units.filter(u => u.skipRefs).length
     };
     if (!units.length) return stat;
 
@@ -5998,6 +6041,8 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     const todo = [];
     for (const u of units) {
       u.original = u.text;
+      /* 参考文献整段保留原文 */
+      if (u.skipRefs) continue;
 
       const cached = tmLookup(u, opts);
       if (cached != null) {
@@ -6268,8 +6313,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
     /* ---- 5) 兜底校验：一段都没翻成，就绝不能当成功 ----
      * 这条断言是这次事故的护栏：宁可报错，也不产出"看着完成了、其实全是原文"的文件。 */
-    if (!stat.translated && units.length) {
-      const err = new Error('翻译没有产生任何译文（' + units.length + ' 段全部失败）。' +
+    const translatable = units.length - (stat.skippedRefs || 0);
+    if (!stat.translated && translatable > 0) {
+      const err = new Error('翻译没有产生任何译文（' + translatable + ' 段全部失败）。' +
         '常见原因：腾讯云/百度当月免费额度用完、密钥失效、或网络被拦截。请更换引擎后重试。');
       err.fatal = true;
       err.stat = stat;
@@ -6294,6 +6340,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
     encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers,
+    collectReferenceBlocks,
     LANG_NAME, TENCENT_CODE
   };
 });
@@ -6318,7 +6365,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.6';
+  const VERSION = '2.8.7';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',
@@ -6754,7 +6801,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
   /** 读取选项（符号保护、翻译记忆） */
   function loadOptions() {
-    let o = { protectSymbols: true, useTM: true, academicTerms: false };
+    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true };
     try {
       const raw = localStorage.getItem(LS_OPTS);
       if (raw) o = Object.assign(o, JSON.parse(raw));
@@ -7181,6 +7228,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         terms: terms,
         useTM: settings.useTM,
         protectSymbols: settings.protectSymbols,
+        skipRefs: settings.skipRefs !== false,
         onProgress: (done, total, msg) => {
           f.progress = 30 + Math.round(done / Math.max(1, total) * 50);
           f.message = msg;
@@ -7259,6 +7307,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       terms: terms,
       useTM: settings.useTM,
       protectSymbols: settings.protectSymbols,
+      skipRefs: settings.skipRefs !== false,
       onProgress: (done, total, msg) => {
         f.progress = 30 + Math.round(done / Math.max(1, total) * 55);
         f.message = msg;

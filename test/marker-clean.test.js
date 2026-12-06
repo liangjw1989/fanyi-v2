@@ -187,6 +187,44 @@ console.log('\n[2] translateIR（逐段兜底 + 引擎保留标记）');
     ok('导出 cleanLeftovers 供复用', /cleanLeftovers,/.test(src));
   }
 
+  /* ---------------- 6) 参考文献整段跳过：不把引文翻成中英夹生 ---------------- */
+  console.log('\n[6] 参考文献整段跳过（skipRefs）');
+  {
+    const sb6 = makeSandbox(); loadModules(sb6, MODS);
+    const core6 = sb6.LingyiCore, tr6 = sb6.LingyiTranslate;
+    const mk = (id, text) => ({ id: id, type: 'paragraph', runs: [{ t: text }] });
+    const ir = {
+      blocks: [
+        mk('p0', 'Male infertility is common.'),
+        { id: 'h0', type: 'heading', runs: [{ t: 'References' }] },
+        mk('p1', 'Asian J Androl. 2023;25(1):58-65.'),
+        mk('p2', 'Hum Reprod. 2021;36(3):551-9.')
+      ]
+    };
+    const ids = tr6.collectReferenceBlocks(ir);
+    ok('从 References 标题起整段标记', ids.has('h0') && ids.has('p1') && ids.has('p2') && !ids.has('p0'));
+    ok('认得带编号的 "7. References"', tr6.collectReferenceBlocks({ blocks: [mk('a', 'Body.'), mk('b', '7. References'), mk('c', 'x')] }).has('c'));
+    ok('认得中文 "参考文献"', tr6.collectReferenceBlocks({ blocks: [mk('a', 'Body.'), mk('b', '参考文献'), mk('c', 'x')] }).has('c'));
+
+    const f = makeFetch(function (body) { return { status: 200, json: cnReply(body) }; });
+    const st = await tr6.translateIR(ir, {
+      apiUrl: 'http://mock', engine: 'deepseek', target: 'zh-CN',
+      fetchImpl: f.fetchImpl, useTM: false, protectSymbols: false, retries: 0, delay: 0
+    });
+    ok('正文照常翻成中文', /[\u4e00-\u9fff]/.test(core6.runsToText(ir.blocks[0].runs)));
+    ok('参考文献保持英文原样', core6.runsToText(ir.blocks[2].runs) === 'Asian J Androl. 2023;25(1):58-65.', core6.runsToText(ir.blocks[2].runs));
+    ok('统计里报出跳过段数', st.skippedRefs === 3, 'skippedRefs=' + st.skippedRefs);
+    ok('跳过的段落不发给引擎', f.calls.map(c => String(c.text)).join(' ').indexOf('J Androl') < 0);
+
+    const ir2 = { blocks: ir.blocks.map(b => ({ id: b.id, type: b.type, runs: b.runs.map(r => ({ t: r.t })) })) };
+    const f2 = makeFetch(function (body) { return { status: 200, json: cnReply(body) }; });
+    const st2 = await tr6.translateIR(ir2, {
+      apiUrl: 'http://mock', engine: 'deepseek', target: 'zh-CN',
+      fetchImpl: f2.fetchImpl, useTM: false, protectSymbols: false, retries: 0, delay: 0, skipRefs: false
+    });
+    ok('skipRefs:false 时参考文献也翻', st2.skippedRefs === 0 && f2.calls.map(c => String(c.text)).join(' ').indexOf('J Androl') >= 0);
+  }
+
   console.log('\n结果：通过 ' + pass + ' 项，失败 ' + fail + ' 项');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });

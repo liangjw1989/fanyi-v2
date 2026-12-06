@@ -203,6 +203,32 @@
     return { text: out, hits: hits };
   }
 
+  /* 找出"参考文献"章节的块 id 集合（从标题起到文末）。
+   * 同时认 "References" "REFERENCES" "Bibliography" "Literature Cited"
+   * "参考文献" 以及带编号的 "7. References"。 */
+  const REF_HEAD_RE = /^\s*(?:\d+(\.\d+)*\.?\s*)?(?:references?|bibliography|literature\s+cited|works\s+cited|参考文献)\s*[:：]?\s*$/i;
+
+  function collectReferenceBlocks(ir) {
+    const ids = new Set();
+    let inRefs = false;
+    const blockText = (b) => (b && b.runs ? b.runs.map(r => r.t || '').join('') : '');
+    const scan = (blocks) => {
+      for (const b of blocks || []) {
+        if (!b) continue;
+        if (b.type === 'container') {
+          for (const col of b.columns || []) scan(col.blocks);
+          if (inRefs) ids.add(b.id);
+          continue;
+        }
+        const t = blockText(b);
+        if (!inRefs && REF_HEAD_RE.test(t)) { inRefs = true; ids.add(b.id); continue; }
+        if (inRefs) ids.add(b.id);
+      }
+    };
+    scan(ir && ir.blocks);
+    return ids;
+  }
+
   function stripSegMarkers(text) {
     if (text == null) return text;
     return String(text)
@@ -266,10 +292,23 @@
   async function translateIR(ir, opts) {
     opts = opts || {};
     const units = core.eachTextUnit(ir);
+
+    /* 参考文献列表：期刊名与作者名要不要翻，各家口味不同，但把
+     * "Asian J Androl. 2023;25(1):58–65" 翻成中文夹英文是最难看的，
+     * 也白烧额度（一篇论文的引文常占 30%+ 的字符）。
+     * 默认从 "References / 参考文献" 这个标题开始，到文末整段跳过。
+     * 想翻就传 skipRefs: false。 */
+    const skipIds = collectReferenceBlocks(ir);
+    if (opts.skipRefs !== false) {
+      for (const u of units) {
+        if (skipIds.has(u.blockId)) u.skipRefs = true;
+      }
+    }
     const stat = {
       total: units.length, translated: 0, fallback: 0, fromCache: 0,
       termsApplied: 0, symbols: 0, tmSaved: 0, missingSymbols: [], calls: 0,
-      markerLoss: 0, perSegmentFallback: 0, symbolRetries: 0, unitRetries: 0
+      markerLoss: 0, perSegmentFallback: 0, symbolRetries: 0, unitRetries: 0,
+      skippedRefs: units.filter(u => u.skipRefs).length
     };
     if (!units.length) return stat;
 
@@ -282,6 +321,8 @@
     const todo = [];
     for (const u of units) {
       u.original = u.text;
+      /* 参考文献整段保留原文 */
+      if (u.skipRefs) continue;
 
       const cached = tmLookup(u, opts);
       if (cached != null) {
@@ -552,8 +593,9 @@
 
     /* ---- 5) 兜底校验：一段都没翻成，就绝不能当成功 ----
      * 这条断言是这次事故的护栏：宁可报错，也不产出"看着完成了、其实全是原文"的文件。 */
-    if (!stat.translated && units.length) {
-      const err = new Error('翻译没有产生任何译文（' + units.length + ' 段全部失败）。' +
+    const translatable = units.length - (stat.skippedRefs || 0);
+    if (!stat.translated && translatable > 0) {
+      const err = new Error('翻译没有产生任何译文（' + translatable + ' 段全部失败）。' +
         '常见原因：腾讯云/百度当月免费额度用完、密钥失效、或网络被拦截。请更换引擎后重试。');
       err.fatal = true;
       err.stat = stat;
@@ -578,6 +620,7 @@
   return {
     translateIR, callOnce, buildSystemPrompt, translateOneByOne,
     encodeMarkers, decodeMarkers, countMarkers, listMarkers, stripSegMarkers, cleanLeftovers,
+    collectReferenceBlocks,
     LANG_NAME, TENCENT_CODE
   };
 });
