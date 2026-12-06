@@ -143,6 +143,20 @@
    * @param {number} minPages 至少出现在几页才算"重复"（默认 3）
    * @returns {Set<string>} 需要丢弃的规范化文本
    */
+  /**
+   * 把同一行上的文字项拼成"整行文本"，并剔掉纯数字/纯符号的项。
+   * 为什么：期刊页眉常把页码排在期刊名同一行，页码落进同一个 y 分箱后
+   * 页面之间会时而合并、时而分开（相差 0.5pt 就变一个键），
+   * 于是"期刊名"在所有页上都不足 minPages 次 → 页眉认不出来。
+   * 剔掉页码后各页的键就一致了。
+   */
+  function lineKeyText(items) {
+    const arr = items.slice().sort((a, b) => a.x0 - b.x0);
+    const keep = arr.filter(it => /[A-Za-z\u4e00-\u9fff]/.test(String(it.str || '')));
+    const pick = keep.length ? keep : arr;
+    return pick.map(i => i.str).join('');
+  }
+
   function findRepeatedTexts(pages, minPages, o) {
     const min = minPages || 3;
     const band = (o && o.band != null) ? o.band : 0.15;
@@ -163,8 +177,7 @@
         byLine.get(key).push(it);
       }
       for (const arr of byLine.values()) {
-        const lineText = arr.sort((a, b) => a.x0 - b.x0).map(i => i.str).join('');
-        const k = norm(lineText);
+        const k = norm(lineKeyText(arr));
         if (k.length < 6) continue;                 // 太短的不算（避免"1""2"误判）
         if (seen.has(k)) continue;
         seen.add(k);
@@ -238,7 +251,7 @@
       }
       for (const arr of byLine.values()) {
         const items = arr.slice().sort((a, b) => a.x0 - b.x0);
-        const rawText = items.map(i => i.str).join('');
+        const rawText = lineKeyText(items);
         /* 页码（纯数字/纯符号）经常和页眉跑页排在同一行，混进来会变成
          * "2308Journal of ..."。先把它剔掉，再拼页眉文字。 */
         const keep = items.filter(it => /[A-Za-z\u4e00-\u9fff]/.test(String(it.str || '')));
@@ -278,8 +291,7 @@
       arr.sort((a, b) => a.x0 - b.x0);
       /* 只处理页边带内的行 */
       if (!inBand(arr[0], H, band)) continue;
-      const lineText = arr.map(i => i.str).join('');
-      const k = norm(lineText);
+      const k = norm(lineKeyText(arr));
       if (k.length >= 6 && repeated.has(k)) for (const it of arr) drop.add(it);
     }
     return { items: items.filter(it => !drop.has(it)), dropped: drop.size };

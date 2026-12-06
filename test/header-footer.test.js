@@ -94,6 +94,24 @@ console.log('\n=== 1b) 页眉页脚"原样还原"给 Word（collectHeaderFooter�
     const it = pg.items.map(i => Object.assign({}, i, { y0: 842 - i.y0, y1: 842 - i.y1 }));
     return { number: pg.number, width: pg.width, height: pg.height, yUp: true, items: it };
   });
+  /* 真实 PDF 的坑：页码与期刊名相差 0.5~1pt，会时而在同一个 y 分箱、
+   * 时而分开，导致"期刊名"在每页上都不足 minPages 次 → 页眉认不出来。
+   * 剔掉纯页码项后，各页的键必须一致。 */
+  const jitter = [1, 2, 3].map(n => {
+    const pg = mkPage(n);
+    pg.yUp = false;
+    pg.items.push({
+      str: String(2306 + n), x0: 540, x1: 562,
+      y0: 842 * 0.04 + (n % 2 ? 1 : -1), y1: 842 * 0.04 + 9,
+      size: 9, font: 'f1'
+    });
+    return pg;
+  });
+  const hf3 = px.collectHeaderFooter(jitter, px.findRepeatedTexts(jitter, 3));
+  console.log('    页码与页眉不同基线时 header = ' + JSON.stringify(hf3.header));
+  check('页码与页眉基线差 1pt 也能认出页眉', hf3.header.length === 1 && hf3.header[0] === 'Biomolecules',
+    JSON.stringify(hf3.header));
+
   const hf2 = px.collectHeaderFooter(flipped, px.findRepeatedTexts(flipped, 3));
   console.log('    y 轴向上时 header = ' + JSON.stringify(hf2.header));
   check('y 轴向上时同样认出页眉', hf2.header.length === 1 && hf2.header[0] === 'Biomolecules',
