@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.14
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.0
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -163,11 +163,74 @@
     #completedList { counter-reset: completedCounter; }
     #completedList .file-item { counter-increment: completedCounter; }
     #completedList .file-item::before { content: counter(completedCounter); background:var(--gradient-1); color:white; border-radius:50%; width:22px; height:22px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold; flex-shrink:0; }
+    /* ==================== 视图切换（翻译 / 转换 / 历史 / 我的 / 后台） ==================== */
+    .view { display:none; }
+    .view.active { display:block; animation:fadeUp 0.25s ease-out; }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+    .tabbar { display:flex; gap:0.25rem; padding:0.35rem; background:rgba(226,232,240,0.75); border-radius:1.6rem; overflow-x:auto; scrollbar-width:none; }
+    .tabbar::-webkit-scrollbar { display:none; }
+    .tabbar-card { padding:0.5rem; border-radius:1.8rem; }
+    .tab-btn { border:none; background:transparent; color:#64748b; padding:0.55rem 1.15rem; border-radius:1.4rem; font-weight:600; cursor:pointer; transition:var(--transition); font-size:0.86rem; font-family:inherit; white-space:nowrap; display:inline-flex; align-items:center; gap:0.4rem; }
+    .tab-btn:hover { color:var(--primary); background:rgba(255,255,255,0.6); }
+    .tab-btn.active { background:#fff; color:var(--primary); box-shadow:0 2px 10px rgba(15,23,42,0.10); }
+    .tab-btn[hidden] { display:none; }
+
+    /* 用户胶囊 */
+    .user-chip { display:inline-flex; align-items:center; gap:0.45rem; padding:0.35rem 0.75rem 0.35rem 0.4rem; border-radius:2rem; background:#fff; border:1.5px solid var(--border); font-size:0.82rem; font-weight:600; color:#334155; cursor:pointer; transition:var(--transition); }
+    .user-chip:hover { border-color:var(--primary); }
+    .user-chip .avatar { width:24px; height:24px; border-radius:50%; background:var(--gradient-1); color:#fff; display:flex; align-items:center; justify-content:center; font-size:0.72rem; font-weight:700; }
+
+    /* 分区标题 */
+    .section-title { font-weight:700; font-size:1.02rem; display:flex; align-items:center; gap:0.5rem; margin-bottom:0.9rem; }
+    .section-title i { color:var(--primary); }
+    .muted { color:var(--text-secondary); font-size:0.78rem; line-height:1.65; }
+    .chip { display:inline-flex; align-items:center; gap:0.3rem; padding:0.18rem 0.6rem; border-radius:1rem; font-size:0.72rem; font-weight:600; background:#eef2ff; color:var(--primary); }
+    .chip.gray { background:#f1f5f9; color:#64748b; }
+    .chip.green { background:#dcfce7; color:#15803d; }
+    .chip.orange { background:#ffedd5; color:#c2410c; }
+
+    /* 转换页 */
+    .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+    .convert-row { display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap; margin-top:0.8rem; }
+    .convert-row select { padding:0.5rem 0.7rem; font-size:0.85rem; border-radius:0.7rem; }
+    .result-item { display:flex; align-items:center; gap:0.7rem; padding:0.7rem 0.9rem; border:1px solid var(--border); border-radius:0.9rem; background:#fff; margin-bottom:0.5rem; font-size:0.85rem; }
+    .result-item .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+
+    /* 统计卡 */
+    .stat-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.7rem; }
+    .stat-card { background:#fff; border:1px solid var(--border); border-radius:1rem; padding:0.85rem 0.9rem; }
+    .stat-card .k { font-size:0.72rem; color:var(--text-secondary); font-weight:600; }
+    .stat-card .v { font-size:1.5rem; font-weight:700; color:var(--primary); line-height:1.3; }
+    .stat-card .s { font-size:0.7rem; color:#94a3b8; }
+
+    /* 表格 */
+    .table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:0.9rem; background:#fff; }
+    table.data { width:100%; border-collapse:collapse; font-size:0.8rem; min-width:520px; }
+    table.data th, table.data td { padding:0.55rem 0.7rem; text-align:left; border-bottom:1px solid #f1f5f9; white-space:nowrap; }
+    table.data th { background:#f8fafc; color:#475569; font-weight:600; font-size:0.75rem; position:sticky; top:0; }
+    table.data tr:last-child td { border-bottom:none; }
+    table.data td.wrap { white-space:normal; max-width:280px; }
+
+    /* 认证页 */
+    .auth-box { max-width:420px; margin:0 auto; }
+    .auth-tabs { display:flex; background:#eef2ff; border-radius:1rem; padding:0.25rem; margin-bottom:1rem; }
+    .auth-tabs button { flex:1; border:none; background:transparent; padding:0.5rem; border-radius:0.8rem; font-weight:600; color:#64748b; cursor:pointer; font-family:inherit; font-size:0.85rem; }
+    .auth-tabs button.active { background:#fff; color:var(--primary); box-shadow:0 1px 6px rgba(0,0,0,0.08); }
+    .field { margin-bottom:0.7rem; }
+    .field label { display:block; font-size:0.78rem; font-weight:600; color:#475569; margin-bottom:0.28rem; }
+    .field input { width:100%; padding:0.62rem 0.8rem; border-radius:0.7rem; border:1.5px solid var(--border); font-size:0.9rem; font-family:inherit; transition:var(--transition); }
+    .field input:focus { outline:none; border-color:var(--primary); box-shadow:0 0 0 3px rgba(79,110,247,0.12); }
+    .warn-box { background:#fff7ed; border:1px solid #fed7aa; color:#9a3412; border-radius:0.8rem; padding:0.7rem 0.85rem; font-size:0.78rem; line-height:1.6; }
+
     @media (max-width: 768px) {
       body { padding:0.5rem; }
       .card { padding:1rem; border-radius:1.5rem; }
       .brand-text h1 { font-size:1.4rem; }
       .btn { padding:0.4rem 1rem; font-size:0.8rem; }
+      .grid-2 { grid-template-columns:1fr; }
+      .tab-btn { padding:0.5rem 0.8rem; font-size:0.8rem; }
+      .qr-text { display:none; }
+      .stat-grid { grid-template-columns:repeat(2, 1fr); }
     }
   </style>
 </head>
@@ -181,18 +244,30 @@
         <span>文档翻译 · 保留原排版</span>
       </div>
     </div>
-    <div style="display:flex; align-items:center; gap:1rem; flex-wrap:wrap;">
-      <span id="loginStatus" style="font-size:0.85rem; color:#475569; font-weight:500;"></span>
-      <button class="btn btn-outline btn-sm" id="loginBtn">👤 登录</button>
-      <button class="btn btn-outline btn-sm" id="historyBtn" style="display:none;">🕐 记录</button>
-      <button class="btn btn-outline btn-sm" id="logoutBtn" style="display:none;">🚪 退出</button>
-      <div class="qr-section" id="qrSection">
+    <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+      <button class="user-chip" id="loginBtn" style="display:inline-flex;">👤 登录 / 注册</button>
+      <button class="user-chip" id="userChip" style="display:none;" title="打开「我的」">
+        <span class="avatar" id="userAvatar">U</span><span id="userName">用户</span>
+      </button>
+      <div class="qr-section" id="qrSection" title="扫码在手机上打开">
         <div class="qr-code-wrapper"><div class="qr-code-inner" id="qrContainer"></div></div>
         <span class="qr-text">扫码打开</span>
       </div>
     </div>
   </div>
 
+  <!-- ==================== 主导航 ==================== -->
+  <div class="card tabbar-card">
+    <div class="tabbar" id="tabbar">
+      <button class="tab-btn active" data-view="translate"><i class="fas fa-language"></i> 翻译</button>
+      <button class="tab-btn" data-view="convert"><i class="fas fa-right-left"></i> 格式转换</button>
+      <button class="tab-btn" data-view="history"><i class="fas fa-clock-rotate-left"></i> 历史记录</button>
+      <button class="tab-btn" data-view="account"><i class="fas fa-user"></i> 我的</button>
+      <button class="tab-btn" data-view="admin" id="adminTab" hidden><i class="fas fa-shield-halved"></i> 管理后台</button>
+    </div>
+  </div>
+
+  <div class="view active" id="view-translate">
   <div class="card">
     <label for="translateFileInput" class="upload-area" id="translateUpload" style="cursor:pointer; display:block;">
       <div style="font-size:2.5rem; color:var(--primary); margin-bottom:0.5rem;">📄</div>
@@ -317,46 +392,90 @@
   </div>
 
   <div class="card">
-    <div style="font-weight:600; margin-bottom:1rem; display:flex; align-items:center; gap:0.5rem;">
-      <i class="fas fa-check-circle" style="color:#10b981;"></i> 已完成的文档
-    </div>
+    <div class="section-title"><i class="fas fa-check-circle" style="color:#10b981;"></i> 已完成的文档</div>
     <div id="completedList"><div style="color:#94a3b8; text-align:center; padding:2rem;">暂无完成的文档</div></div>
   </div>
+  </div><!-- /view-translate -->
 
-  <div class="footer-hint">🔐 登录后使用完整功能 · 扫码可在手机打开</div>
+  <!-- ==================== 格式转换 ==================== -->
+  <div class="view" id="view-convert">
+    <div class="card">
+      <div class="section-title"><i class="fas fa-right-left"></i> 格式转换（不翻译，只换格式）</div>
+      <label for="convertFileInput" class="upload-area" id="convertUpload" style="cursor:pointer; display:block;">
+        <div style="font-size:2.2rem; color:var(--primary); margin-bottom:0.4rem;">🔁</div>
+        <div class="upload-title">点击选择要转换的文件</div>
+        <div class="upload-hint">PDF · Word(.docx) · TXT · Markdown · 图片（可批量）</div>
+      </label>
+      <input type="file" id="convertFileInput" multiple accept=".pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg" style="display:none;">
+
+      <div class="convert-row">
+        <span style="font-size:0.85rem; font-weight:600; color:#475569;">转换为</span>
+        <select id="convertTarget">
+          <option value="docx">Word（.docx，可编辑）</option>
+          <option value="txt">纯文本（.txt）</option>
+          <option value="md">Markdown（.md）</option>
+          <option value="html">HTML 网页（.html）</option>
+          <option value="pdfimg">图片型 PDF（.pdf）</option>
+        </select>
+        <button class="btn btn-primary btn-sm" id="doConvertBtn"><i class="fas fa-play"></i> 开始转换</button>
+        <span class="muted" id="convertHint"></span>
+      </div>
+
+      <div class="fmt-note">
+        <b>说明：</b>转换只重排格式、不改文字，<b>不消耗翻译额度</b>。
+        PDF → Word 得到的是「按原版式重建的可编辑文档」（分栏、表格、页眉页脚都会尽量保留）；
+        图片型 PDF 会把每一页转成图片再拼成 PDF，优点是版式 100% 不变，缺点是不可选中文字。
+      </div>
+
+      <div id="convertList" style="margin-top:0.9rem;"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 历史记录 ==================== -->
+  <div class="view" id="view-history">
+    <div class="card">
+      <div class="section-title"><i class="fas fa-clock-rotate-left"></i> 历史翻译记录</div>
+      <div id="historyBody"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 我的 ==================== -->
+  <div class="view" id="view-account">
+    <div class="card">
+      <div class="section-title"><i class="fas fa-user"></i> 我的账号</div>
+      <div id="accountBody"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 管理后台 ==================== -->
+  <div class="view" id="view-admin">
+    <div class="card">
+      <div class="section-title"><i class="fas fa-shield-halved"></i> 管理后台</div>
+      <div id="adminBody"></div>
+    </div>
+  </div>
+
+  <div class="footer-hint">灵译 LingYi · 文档翻译保留原排版 · 扫码可在手机打开</div>
 </div>
 
 <!-- 二维码放大 -->
 <div class="modal" id="qrZoomModal">
-  <div class="modal-content" style="max-width:350px;">
+  <div class="modal-content" style="max-width:360px;">
     <span class="close-modal" id="closeQrZoom">&times;</span>
     <div style="text-align:center;">
-      <div id="qrLargeContainer" style="display:inline-block;"></div>
-      <h3>灵译</h3><p>扫描二维码打开应用</p>
+      <div id="qrLargeContainer" style="display:inline-block; padding:8px; background:#fff; border-radius:12px;"></div>
+      <h3 style="margin-top:0.8rem;">灵译 LingYi</h3>
+      <p class="muted" id="qrUrlText" style="margin-top:0.2rem; word-break:break-all;"></p>
+      <div style="display:flex; gap:0.5rem; justify-content:center; margin-top:0.8rem; flex-wrap:wrap;">
+        <button class="btn btn-outline btn-sm" id="copyLinkBtn">复制链接</button>
+        <button class="btn btn-outline btn-sm" id="closeQrZoom2">关闭</button>
+      </div>
+      <p class="muted" id="qrTip" style="margin-top:0.7rem;"></p>
     </div>
   </div>
 </div>
 
-<!-- 登录 -->
-<div class="modal" id="loginModal">
-  <div class="modal-content">
-    <span class="close-modal" id="closeLoginModal">&times;</span>
-    <h3 style="margin-bottom:1rem; text-align:center;">账号登录</h3>
-    <div class="form-group"><label>账号</label><input type="text" id="loginUsername" placeholder="输入账号"></div>
-    <div class="form-group"><label>密码</label><input type="password" id="loginPassword" placeholder="输入密码"></div>
-    <button class="btn btn-primary" id="doLoginBtn" style="width:100%;">登录</button>
-    <p style="margin-top:0.8rem; font-size:0.75rem; color:#64748b; text-align:center;">没有账号？输入账号密码后将自动注册并登录。</p>
-  </div>
-</div>
-
-<!-- 历史记录 -->
-<div class="modal" id="historyModal">
-  <div class="modal-content">
-    <span class="close-modal" id="closeHistoryModal">&times;</span>
-    <h3 style="margin-bottom:1rem;">翻译记录（近 30 天）</h3>
-    <div id="historyList"></div>
-  </div>
-</div>
+<!-- 登录 / 历史记录已改为独立页面（见 #view-account / #view-history），这里不再用弹窗 -->
 
 <div class="toast-notification" id="toast"></div>
 
@@ -3978,7 +4097,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.14 | sha256:0ce0f1e4162b2183 | 2026-12-07 -->
+<!-- build: v2.9.0 | sha256:5392767831d97004 | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -6944,17 +7063,17 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.14';
+  const VERSION = '2.9.0';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
+  /* 输出格式：只保留真正好用的 4 种。
+   * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
+   * bilingual（左右分栏，长句会被挤断）、html（用户反馈"总是变成 html"）。
+   * 需要 HTML / 图片型 PDF 的，走「格式转换」页即可。 */
   const OUT_FMT = {
-    'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',
-    'pdf-overlay': 'PDF 叠加（原版式保真·图片型·不可选中）',
     docx: 'Word（版式最完整·可编辑）',
-    pdf: 'PDF（弹出打印，文件名已预填 .pdf）',
+    'pdf-inplace': 'PDF 原位替换（版式完全一致·译文可选中）',
     'bilingual-stack': '原文译文对照（上下排列）',
-    bilingual: '原文译文对照（左右分栏）',
-    html: 'HTML 网页',
-    txt: '纯文本'
+    txt: '纯文本（只要译文）'
   };
   /* 用户选择的中文字体（存在 IndexedDB 里，只选一次；不上传、不落盘到服务器）*/
   let fontBytes = null;
@@ -7233,23 +7352,17 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       return;
     }
     /* 按钮按"输出格式"决定：
-     *   · Word / 纯文本 → 下载
-     *   · PDF / 对照    → 打印为 PDF（浏览器里只有打印引擎能产出带中文的真 PDF；
-     *                     若给"下载"，下到的会是 HTML —— 这正是"选 PDF 却得到 .htm"的原因）
-     *   · HTML          → 预览 + 保存 HTML */
+     *   · Word / 纯文本 / PDF 原位 → 下载
+     *   · 上下对照                  → 打印为 PDF（浏览器里只有打印引擎能产出带中文的真 PDF；
+     *                                给"下载"的话下到的会是 HTML）*/
     completedEl.innerHTML = state.completed.map(f => {
       const fmt = f.outFmt || 'docx';
-      const isPrint = (fmt === 'pdf' || fmt === 'bilingual-stack' || fmt === 'bilingual');
-      const isFile = (fmt === 'docx' || fmt === 'txt');
+      const isPrint = (fmt === 'bilingual-stack');
+      const isFile = (fmt === 'docx' || fmt === 'txt' || fmt === 'pdf-inplace');
       const btns = [];
-      if (fmt === 'html' || isPrint) {
-        btns.push(`<button class="btn btn-outline btn-sm preview-btn" data-id="${f.id}">预览</button>`);
-      }
       if (isPrint) {
+        btns.push(`<button class="btn btn-outline btn-sm preview-btn" data-id="${f.id}">预览</button>`);
         btns.push(`<button class="btn btn-primary btn-sm print-btn" data-id="${f.id}">🖨 打印为 PDF</button>`);
-      }
-      if (fmt === 'html') {
-        btns.push(`<button class="btn btn-outline btn-sm dump-btn" data-id="${f.id}">保存 HTML</button>`);
       }
       if (isFile) {
         btns.push(`<button class="btn btn-primary btn-sm download-btn2" data-id="${f.id}">下载</button>`);
@@ -7922,35 +8035,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       const r = await rd.renderDocx(ir, Object.assign({ docx: window.docx, fileName: outBase }, opts));
       blob = r.blob; outName = r.filename;
       html = rh.renderDocument(ir, opts);
-    } else if (f.outFmt === 'pdf') {
-      /* 关于"为什么是 HTML"：浏览器里没有中文字体文件，自己写 PDF 只能显示 "?"，
-         所以 PDF 必须借助浏览器的打印引擎（它用系统字体渲染，中文才正确）。
-         文件名关键点：窗口标题【不要带扩展名】。
-         带 ".pdf" 会让浏览器把 HTML 内容存成 xxx.pdf（内容与扩展名不符，
-         Windows/WPS 会报"检测到扩展名已更改、文件可能损坏"）；
-         带 ".html" 又会存成 xxx.html.pdf。
-         只写主名，打印对话框默认就是"主名.pdf"，内容与扩展名一致。 */
-      html = rh.renderDocument(ir, Object.assign({ autoPrint: true, toolbar: false }, opts));
-      blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      outName = outBase;                          // 不带扩展名
-      openHtmlInNewTab(html, outName, true);
-      showToast('已打开打印窗口（文件名已预填「' + outBase + '」），保存为 PDF 即可', false);
     } else if (f.outFmt === 'bilingual-stack') {
       html = rh.renderStackedBilingual(ir, Object.assign({ autoPrint: true, toolbar: false }, opts));
       blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       outName = outBase + '-对照';
       openHtmlInNewTab(html, outName, true);
       showToast('已打开上下对照打印窗口（文件名已预填），保存为 PDF 即可', false);
-    } else if (f.outFmt === 'bilingual') {
-      html = rh.renderBilingualDocument(ir, opts);
-      blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      outName = outBase + '-对照.html';
-      openHtmlInNewTab(html, outName);
-    } else if (f.outFmt === 'html') {
-      html = rh.renderDocument(ir, opts);
-      blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      outName = outBase + '.html';
-      openHtmlInNewTab(html, outName);
     } else {
       const text = rh.renderText(ir, opts);
       blob = new Blob(['\uFEFF' + text], { type: 'text/plain;charset=utf-8' });
@@ -7974,89 +8064,713 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (f.outFmt === 'docx' || f.outFmt === 'txt') download(blob, outName);
   }
 
-  /* ==================== 用户与记录 ==================== */
-  function loadUsers() { try { return JSON.parse(localStorage.getItem('lingyi_users') || '{}'); } catch (e) { return {}; } }
-  function saveUsers(u) { localStorage.setItem('lingyi_users', JSON.stringify(u)); }
-  function loadRecords() { try { return JSON.parse(localStorage.getItem('lingyi_records') || '[]'); } catch (e) { return []; } }
-  function saveRecords(r) { localStorage.setItem('lingyi_records', JSON.stringify(r)); }
-  function cleanRecords(r) { const d = 30 * 24 * 3600 * 1000; return r.filter(x => Date.now() - x.timestamp < d); }
-  function addRecord(f, outName) {
-    if (!state.currentUser) return;
-    const rs = loadRecords();
-    rs.push({ username: state.currentUser.username, filename: f.name, output: outName, target: f.targetLang, engine: f.engine, timestamp: Date.now() });
-    saveRecords(cleanRecords(rs));
+  /* ==================== 账号体系 ====================
+   * 说明（很重要，别被"注册登录"四个字骗了）：
+   * 本应用是纯静态页面（GitHub Pages），没有服务器。所以账号、历史记录都存在
+   * 【这台设备的浏览器 localStorage】里：
+   *   · 换电脑 / 换浏览器 / 清缓存 → 看不到原来的账号和记录；
+   *   · 密码只存 SHA-256 哈希，不存明文；但没有服务器就没有真正的鉴权，
+   *     任何人打开开发者工具都能改本机数据。
+   * 要做到"跨设备、多用户、真实鉴权"，必须把账号放到云函数 + 数据库里
+   * （接口约定见 docs/账号与后台.md）。这里先把单机可用的一整套做完整。
+   */
+  const LS_USERS = 'lingyi_users_v2';
+  const LS_SESSION = 'lingyi_session_v2';
+  const LS_RECORDS = 'lingyi_records_v2';
+  const DEFAULT_ADMIN = { username: 'admin', password: 'A123666' };
+
+  function loadUsers() { try { return JSON.parse(localStorage.getItem(LS_USERS) || '{}'); } catch (e) { return {}; } }
+  function saveUsers(u) { localStorage.setItem(LS_USERS, JSON.stringify(u)); }
+  function loadRecords() { try { return JSON.parse(localStorage.getItem(LS_RECORDS) || '[]'); } catch (e) { return []; } }
+  function saveRecords(r) { localStorage.setItem(LS_RECORDS, JSON.stringify(r.slice(-3000))); }
+  function keepRecords(r) { const d = 180 * 24 * 3600 * 1000; return r.filter(x => Date.now() - x.timestamp < d); }
+
+  /* 密码哈希：优先用 WebCrypto 的 SHA-256；非 https 环境退化为简单散列（并明确告知）*/
+  async function hashPwd(pwd) {
+    const s = 'lingyi-v1|' + String(pwd);
+    try {
+      if (window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
+        const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+        return 'sha256:' + Array.from(new Uint8Array(buf)).map(b => ('0' + b.toString(16)).slice(-2)).join('');
+      }
+    } catch (e) { }
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = (((h * 33) >>> 0) ^ s.charCodeAt(i)) >>> 0;
+    return 'weak:' + h.toString(16);
   }
-  function updateLoginUI() {
-    const u = state.currentUser;
-    $('loginStatus').textContent = u ? (u.isAdmin ? '👑 管理员' : '👤 ' + u.username) : '';
-    $('loginBtn').style.display = u ? 'none' : 'inline-flex';
-    $('historyBtn').style.display = u ? 'inline-flex' : 'none';
-    $('logoutBtn').style.display = u ? 'inline-flex' : 'none';
-  }
-  function login(username, password) {
-    if (username === '' && password === 'A123666') {
-      state.currentUser = { username: 'admin', isAdmin: true };
-      updateLoginUI(); showToast('管理员登录成功'); return true;
-    }
-    if (!username.trim()) { showToast('账号不能为空', true); return false; }
+
+  function ensureAdmin() {
     const users = loadUsers();
-    if (users[username]) {
-      if (users[username].password !== password) { showToast('密码错误', true); return false; }
-    } else {
-      users[username] = { password };
+    if (!users[DEFAULT_ADMIN.username]) {
+      users[DEFAULT_ADMIN.username] = {
+        username: DEFAULT_ADMIN.username,
+        pwd: 'weak:init',            // 占位，下面异步写入真正哈希
+        isAdmin: true,
+        createdAt: Date.now(),
+        lastLogin: 0,
+        count: 0,
+        pwdPlainInit: true          // 首次登录时补哈希
+      };
       saveUsers(users);
     }
-    state.currentUser = { username, isAdmin: false };
-    updateLoginUI();
-    showToast('欢迎，' + username);
+    return users;
+  }
+
+  function currentUser() {
+    const name = localStorage.getItem(LS_SESSION);
+    if (!name) return null;
+    const u = loadUsers()[name];
+    if (!u) return null;
+    return { username: u.username, isAdmin: !!u.isAdmin, createdAt: u.createdAt, count: u.count || 0, lastLogin: u.lastLogin || 0 };
+  }
+
+  async function register(username, password) {
+    username = String(username || '').trim();
+    if (!/^[\w\u4e00-\u9fff.-]{2,20}$/.test(username)) { showToast('账号 2~20 位，可用中文、字母、数字、下划线', true); return false; }
+    if (String(password || '').length < 6) { showToast('密码至少 6 位', true); return false; }
+    const users = ensureAdmin();
+    if (users[username]) { showToast('该账号已存在，请直接登录', true); return false; }
+    users[username] = { username: username, pwd: await hashPwd(password), isAdmin: false, createdAt: Date.now(), lastLogin: 0, count: 0 };
+    saveUsers(users);
+    localStorage.setItem(LS_SESSION, username);
+    state.currentUser = currentUser();
+    afterAuthChange();
+    showToast('注册成功，已自动登录');
     return true;
   }
-  $('loginBtn').addEventListener('click', () => $('loginModal').classList.add('active'));
-  $('closeLoginModal').addEventListener('click', () => $('loginModal').classList.remove('active'));
-  $('doLoginBtn').addEventListener('click', () => {
-    if (login($('loginUsername').value.trim(), $('loginPassword').value.trim())) {
-      $('loginModal').classList.remove('active');
-      $('loginUsername').value = ''; $('loginPassword').value = '';
-    }
-  });
-  $('logoutBtn').addEventListener('click', () => {
-    state.currentUser = null; state.completed = [];
-    updateLoginUI(); renderCompleted(); showToast('已退出登录');
-  });
-  $('historyBtn').addEventListener('click', () => {
-    const rs = cleanRecords(loadRecords()).filter(r => !state.currentUser || r.username === state.currentUser.username).reverse();
-    $('historyList').innerHTML = rs.length ? rs.map(r => `
-      <div style="padding:0.5rem 0; border-bottom:1px dashed #e2e8f0; font-size:0.85rem;">
-        <div style="font-weight:600;">${escapeHtml(r.filename)}</div>
-        <div style="color:#64748b; font-size:0.75rem;">${new Date(r.timestamp).toLocaleString()} · ${escapeHtml(r.output || '')}</div>
-      </div>`).join('') : '<div style="color:#94a3b8;">暂无记录</div>';
-    $('historyModal').classList.add('active');
-  });
-  $('closeHistoryModal').addEventListener('click', () => $('historyModal').classList.remove('active'));
 
-  /* ==================== 二维码 ==================== */
-  try {
-    if (window.QRCode) {
-      new QRCode($('qrContainer'), { text: location.href, width: 36, height: 36, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L });
-      $('qrSection').addEventListener('click', () => {
-        $('qrLargeContainer').innerHTML = '';
-        new QRCode($('qrLargeContainer'), { text: location.href, width: 200, height: 200, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H });
-        $('qrZoomModal').classList.add('active');
-      });
-      $('closeQrZoom').addEventListener('click', () => $('qrZoomModal').classList.remove('active'));
-      $('qrZoomModal').addEventListener('click', e => { if (e.target === $('qrZoomModal')) $('qrZoomModal').classList.remove('active'); });
+  async function login(username, password) {
+    username = String(username || '').trim();
+    const users = ensureAdmin();
+    const u = users[username];
+    if (!u) { showToast('账号不存在，请先注册', true); return false; }
+    /* 首个管理员：首次登录时把占位哈希换成真实哈希 */
+    if (u.pwdPlainInit && u.isAdmin && password === DEFAULT_ADMIN.password) {
+      u.pwd = await hashPwd(password);
+      delete u.pwdPlainInit;
+    } else if (u.pwdPlainInit && u.isAdmin) {
+      showToast('管理员密码不对', true); return false;
     }
-  } catch (e) { console.warn('二维码生成失败', e); }
+    if (u.pwd !== await hashPwd(password)) { showToast('密码错误', true); return false; }
+    u.lastLogin = Date.now();
+    saveUsers(users);
+    localStorage.setItem(LS_SESSION, username);
+    state.currentUser = currentUser();
+    afterAuthChange();
+    showToast('欢迎，' + (u.isAdmin ? '管理员' : username));
+    return true;
+  }
+
+  function logout() {
+    localStorage.removeItem(LS_SESSION);
+    state.currentUser = null;
+    state.completed = [];
+    afterAuthChange();
+    switchView('translate');
+    showToast('已退出登录');
+  }
+
+  async function changePwd(oldPwd, newPwd) {
+    const cu = state.currentUser;
+    if (!cu) return false;
+    const users = loadUsers();
+    const u = users[cu.username];
+    if (!u) return false;
+    if (u.pwd !== await hashPwd(oldPwd)) { showToast('原密码不对', true); return false; }
+    if (String(newPwd || '').length < 6) { showToast('新密码至少 6 位', true); return false; }
+    u.pwd = await hashPwd(newPwd);
+    delete u.pwdPlainInit;
+    saveUsers(users);
+    showToast('密码已更新');
+    return true;
+  }
+
+  function addRecord(f, outName, type) {
+    const cu = state.currentUser;
+    const rs = loadRecords();
+    rs.push({
+      username: cu ? cu.username : 'guest',
+      type: type || 'translate',
+      filename: f.name,
+      output: outName,
+      target: f.targetLang || '',
+      engine: f.engine || 'convert',
+      fmt: f.outFmt || f.convertTarget || '',
+      timestamp: Date.now()
+    });
+    saveRecords(keepRecords(rs));
+    if (cu) {
+      const users = loadUsers();
+      if (users[cu.username]) {
+        users[cu.username].count = (users[cu.username].count || 0) + 1;
+        users[cu.username].lastLogin = Date.now();
+        saveUsers(users);
+        state.currentUser = currentUser();
+      }
+    }
+    if (activeView === 'history') renderHistory();
+  }
+
+  /* ---- 顶栏：登录 / 我的 ---- */
+  $('loginBtn').addEventListener('click', () => { authMode = 'login'; switchView('account'); });
+  $('userChip').addEventListener('click', () => switchView('account'));
+
+  /* ---- 视图切换 ---- */
+  let activeView = 'translate';
+  const VIEW_TITLE = { translate: '翻译', convert: '格式转换', history: '历史记录', account: '我的', admin: '管理后台' };
+  function switchView(name) {
+    if (!VIEW_TITLE[name]) name = 'translate';
+    if ((name === 'history' || name === 'admin') && !state.currentUser) {
+      showToast('请先登录后再查看' + (name === 'admin' ? '管理后台' : '历史记录'), true);
+      name = 'account';
+    }
+    if (name === 'admin' && !(state.currentUser && state.currentUser.isAdmin)) {
+      showToast('只有管理员可以进入后台', true);
+      name = 'translate';
+    }
+    activeView = name;
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+    document.querySelectorAll('#tabbar .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+    if (name === 'history') renderHistory();
+    if (name === 'account') renderAccount();
+    if (name === 'admin') renderAdmin();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  document.getElementById('tabbar').addEventListener('click', e => {
+    const btn = e.target.closest('.tab-btn');
+    if (btn) switchView(btn.dataset.view);
+  });
+
+  function afterAuthChange() {
+    const cu = state.currentUser;
+    $('loginBtn').style.display = cu ? 'none' : 'inline-flex';
+    $('userChip').style.display = cu ? 'inline-flex' : 'none';
+    if (cu) {
+      $('userName').textContent = (cu.isAdmin ? '管理员' : cu.username);
+      $('userAvatar').textContent = (cu.isAdmin ? 'A' : String(cu.username).slice(0, 1).toUpperCase());
+    }
+    $('adminTab').hidden = !(cu && cu.isAdmin);
+    if (cu && cu.isAdmin === false && activeView === 'admin') switchView('translate');
+    renderAccount();
+    renderCompleted();
+    if (activeView === 'history') renderHistory();
+    if (activeView === 'admin') renderAdmin();
+  }
+
+  /* ---- 我的 / 登录注册 ---- */
+  let authMode = 'login';
+  function renderAccount() {
+    const box = $('accountBody');
+    const cu = state.currentUser;
+    if (!cu) {
+      box.innerHTML = `
+        <div class="auth-box">
+          <div class="auth-tabs">
+            <button id="authTabLogin" class="${authMode === 'login' ? 'active' : ''}">登录</button>
+            <button id="authTabReg" class="${authMode === 'register' ? 'active' : ''}">注册</button>
+          </div>
+          <div class="field"><label>账号</label><input id="authUser" autocomplete="username" placeholder="2~20 位，中文/字母/数字"></div>
+          <div class="field"><label>密码</label><input id="authPwd" type="password" autocomplete="current-password" placeholder="至少 6 位"></div>
+          ${authMode === 'register' ? '<div class="field"><label>确认密码</label><input id="authPwd2" type="password" autocomplete="new-password" placeholder="再输一次"></div>' : ''}
+          <button class="btn btn-primary" id="authSubmit" style="width:100%; margin-top:0.3rem;">
+            ${authMode === 'login' ? '<i class="fas fa-right-to-bracket"></i> 登录' : '<i class="fas fa-user-plus"></i> 注册并登录'}
+          </button>
+          <p class="muted" style="margin-top:0.8rem;">${authMode === 'login' ? '还没有账号？点上面的「注册」。' : '注册后历史记录会保存在本机浏览器里。'}</p>
+          <div class="warn-box" style="margin-top:0.8rem;">
+            <b>关于数据存放</b>：本应用是纯前端页面，账号与历史记录只保存在<b>这台设备的浏览器</b>里，
+            换设备/清缓存会丢失；密码以 SHA-256 哈希保存，不存明文。
+          </div>
+        </div>`;
+      $('authTabLogin').onclick = () => { authMode = 'login'; renderAccount(); };
+      $('authTabReg').onclick = () => { authMode = 'register'; renderAccount(); };
+      $('authSubmit').onclick = async () => {
+        const u = $('authUser').value, p = $('authPwd').value;
+        if (authMode === 'register') {
+          if (p !== $('authPwd2').value) { showToast('两次输入的密码不一致', true); return; }
+          if (await register(u, p)) switchView('translate');
+        } else if (await login(u, p)) {
+          switchView('translate');
+        }
+      };
+      const enter = e => { if (e.key === 'Enter') $('authSubmit').click(); };
+      $('authUser').onkeydown = enter; $('authPwd').onkeydown = enter;
+      return;
+    }
+
+    const records = keepRecords(loadRecords()).filter(r => r.username === cu.username);
+    const last = records.length ? new Date(records[records.length - 1].timestamp).toLocaleString() : '暂无';
+    box.innerHTML = `
+      <div style="display:flex; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:1rem;">
+        <div class="avatar" style="width:52px;height:52px;border-radius:50%;background:var(--gradient-1);color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.3rem;font-weight:700;">
+          ${cu.isAdmin ? 'A' : escapeHtml(String(cu.username).slice(0, 1).toUpperCase())}
+        </div>
+        <div>
+          <div style="font-weight:700; font-size:1.1rem;">${escapeHtml(cu.isAdmin ? '管理员' : cu.username)}
+            ${cu.isAdmin ? '<span class="chip" style="margin-left:0.4rem;">管理员</span>' : ''}
+          </div>
+          <div class="muted">注册于 ${new Date(cu.createdAt || Date.now()).toLocaleString()} · 累计 ${records.length} 次</div>
+        </div>
+      </div>
+      <div class="stat-grid" style="margin-bottom:1rem;">
+        <div class="stat-card"><div class="k">翻译/转换次数</div><div class="v">${records.length}</div><div class="s">本机记录</div></div>
+        <div class="stat-card"><div class="k">最近使用</div><div class="v" style="font-size:0.95rem;">${escapeHtml(last)}</div><div class="s">最后一次操作</div></div>
+      </div>
+      <div class="field"><label>原密码</label><input id="pwdOld" type="password" autocomplete="current-password"></div>
+      <div class="field"><label>新密码（至少 6 位）</label><input id="pwdNew" type="password" autocomplete="new-password"></div>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" id="doChangePwd">修改密码</button>
+        <button class="btn btn-outline btn-sm" id="goHistory">查看历史记录</button>
+        <button class="btn btn-outline btn-sm" id="exportMyData">导出我的数据（JSON）</button>
+        <button class="btn btn-danger btn-sm" id="doLogout">退出登录</button>
+      </div>`;
+    $('doChangePwd').onclick = async () => {
+      if (await changePwd($('pwdOld').value, $('pwdNew').value)) {
+        $('pwdOld').value = ''; $('pwdNew').value = '';
+      }
+    };
+    $('goHistory').onclick = () => switchView('history');
+    $('exportMyData').onclick = () => {
+      const data = { user: cu, records: records };
+      download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), '灵译-我的数据-' + cu.username + '.json');
+    };
+    $('doLogout').onclick = logout;
+  }
+
+  /* ---- 历史记录 ---- */
+  function renderHistory() {
+    const box = $('historyBody');
+    const cu = state.currentUser;
+    if (!cu) { box.innerHTML = '<div class="muted">请先登录。</div>'; return; }
+    const all = keepRecords(loadRecords());
+    const mine = all.filter(r => r.username === cu.username).reverse();
+    if (!mine.length) {
+      box.innerHTML = '<div style="text-align:center; padding:2rem; color:#94a3b8;">还没有记录，去「翻译」或「格式转换」用一次就会出现在这里。</div>';
+      return;
+    }
+    box.innerHTML = `
+      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-bottom:0.8rem;">
+        <span class="chip">共 ${mine.length} 条</span>
+        <select id="historyFilter" style="padding:0.35rem 0.6rem; border-radius:0.6rem; border:1px solid var(--border);">
+          <option value="all">全部类型</option>
+          <option value="translate">仅翻译</option>
+          <option value="convert">仅转换</option>
+        </select>
+        <input id="historySearch" placeholder="按文件名搜索…" style="padding:0.35rem 0.6rem; border-radius:0.6rem; border:1px solid var(--border); font-size:0.8rem;">
+        <button class="btn btn-outline btn-sm" id="exportHistory">导出 CSV</button>
+        <button class="btn btn-danger btn-sm" id="clearHistory">清空我的记录</button>
+      </div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>时间</th><th>类型</th><th>原文件</th><th>输出</th><th>引擎/格式</th></tr></thead>
+        <tbody id="historyRows"></tbody>
+      </table></div>`;
+    const paint = () => {
+      const kw = ($('historySearch').value || '').trim().toLowerCase();
+      const t = $('historyFilter').value;
+      const rows = mine.filter(r => (t === 'all' || r.type === t) && (!kw || String(r.filename).toLowerCase().indexOf(kw) >= 0));
+      $('historyRows').innerHTML = rows.length ? rows.map(r => `<tr>
+        <td>${new Date(r.timestamp).toLocaleString()}</td>
+        <td>${r.type === 'convert' ? '<span class="chip gray">转换</span>' : '<span class="chip">翻译</span>'}</td>
+        <td class="wrap">${escapeHtml(r.filename)}</td>
+        <td class="wrap">${escapeHtml(r.output || '')}</td>
+        <td>${escapeHtml(ENGINE_LABEL[r.engine] || r.engine || '')}${r.fmt ? ' · ' + escapeHtml(r.fmt) : ''}</td>
+      </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#94a3b8;">没有匹配的记录</td></tr>';
+    };
+    paint();
+    $('historyFilter').onchange = paint;
+    $('historySearch').oninput = paint;
+    $('exportHistory').onclick = () => {
+      const rows = [['时间', '类型', '原文件', '输出', '引擎', '格式']].concat(mine.map(r => [
+        new Date(r.timestamp).toLocaleString(), r.type, r.filename, r.output || '', r.engine || '', r.fmt || ''
+      ]));
+      const csv = '\uFEFF' + rows.map(r => r.map(x => '"' + String(x).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+      download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), '灵译-历史记录-' + cu.username + '.csv');
+    };
+    $('clearHistory').onclick = () => {
+      if (!confirm('确定清空你的全部历史记录？此操作不可恢复。')) return;
+      saveRecords(all.filter(r => r.username !== cu.username));
+      renderHistory();
+      showToast('已清空');
+    };
+  }
+
+  const ENGINE_LABEL = { tencent: '腾讯云', baidu: '百度', deepseek: 'DeepSeek', convert: '本地转换', 'pdf-inplace': 'PDF原位' };
+
+  /* ---- 管理后台 ---- */
+  function renderAdmin() {
+    const box = $('adminBody');
+    const cu = state.currentUser;
+    if (!cu || !cu.isAdmin) { box.innerHTML = '<div class="muted">需要管理员权限。</div>'; return; }
+    const users = loadUsers();
+    const records = keepRecords(loadRecords());
+    const names = Object.keys(users);
+    const now = Date.now();
+    const day = 24 * 3600 * 1000;
+    const today = records.filter(r => now - r.timestamp < day).length;
+    const week = records.filter(r => now - r.timestamp < 7 * day).length;
+    const byEngine = {};
+    records.forEach(r => { const k = r.engine || '未知'; byEngine[k] = (byEngine[k] || 0) + 1; });
+    const byType = { translate: 0, convert: 0 };
+    records.forEach(r => { byType[r.type === 'convert' ? 'convert' : 'translate']++; });
+    const active7 = names.filter(n => records.some(r => r.username === n && now - r.timestamp < 7 * day)).length;
+
+    const userRows = names.sort((a, b) => (users[b].lastLogin || 0) - (users[a].lastLogin || 0)).map(n => {
+      const u = users[n];
+      const cnt = records.filter(r => r.username === n).length;
+      return `<tr>
+        <td><b>${escapeHtml(n)}</b>${u.isAdmin ? ' <span class="chip">管理员</span>' : ''}</td>
+        <td>${new Date(u.createdAt || now).toLocaleDateString()}</td>
+        <td>${u.lastLogin ? new Date(u.lastLogin).toLocaleString() : '从未登录'}</td>
+        <td>${cnt}</td>
+        <td>
+          <button class="btn btn-outline btn-sm" data-act="reset" data-user="${escapeHtml(n)}">重置密码</button>
+          ${u.isAdmin ? '' : `<button class="btn btn-danger btn-sm" data-act="del" data-user="${escapeHtml(n)}">删除</button>`}
+        </td>
+      </tr>`;
+    }).join('');
+
+    const recent = records.slice().reverse().slice(0, 60).map(r => `<tr>
+      <td>${new Date(r.timestamp).toLocaleString()}</td>
+      <td>${escapeHtml(r.username)}</td>
+      <td>${r.type === 'convert' ? '<span class="chip gray">转换</span>' : '<span class="chip">翻译</span>'}</td>
+      <td class="wrap">${escapeHtml(r.filename)}</td>
+      <td>${escapeHtml(ENGINE_LABEL[r.engine] || r.engine || '')}</td>
+    </tr>`).join('');
+
+    box.innerHTML = `
+      <div class="stat-grid" style="margin-bottom:1rem;">
+        <div class="stat-card"><div class="k">注册用户</div><div class="v">${names.length}</div><div class="s">7 日活跃 ${active7}</div></div>
+        <div class="stat-card"><div class="k">累计任务</div><div class="v">${records.length}</div><div class="s">翻译 ${byType.translate} · 转换 ${byType.convert}</div></div>
+        <div class="stat-card"><div class="k">今日</div><div class="v">${today}</div><div class="s">近 7 日 ${week}</div></div>
+        <div class="stat-card"><div class="k">常用引擎</div><div class="v" style="font-size:1rem;">${escapeHtml((Object.keys(byEngine).sort((a, b) => byEngine[b] - byEngine[a])[0] && ENGINE_LABEL[Object.keys(byEngine).sort((a, b) => byEngine[b] - byEngine[a])[0]]) || '—')}</div><div class="s">${Object.keys(byEngine).map(k => escapeHtml(ENGINE_LABEL[k] || k) + ' ' + byEngine[k]).join(' · ') || '暂无'}</div></div>
+      </div>
+
+      <div class="section-title" style="font-size:0.95rem;"><i class="fas fa-users"></i> 用户列表</div>
+      <div class="table-wrap" style="margin-bottom:0.6rem;"><table class="data">
+        <thead><tr><th>账号</th><th>注册时间</th><th>最近使用</th><th>次数</th><th>操作</th></tr></thead>
+        <tbody>${userRows || '<tr><td colspan="5" style="text-align:center;color:#94a3b8;">暂无用户</td></tr>'}</tbody>
+      </table></div>
+      <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1.2rem;">
+        <button class="btn btn-outline btn-sm" id="adminExportUsers">导出用户（CSV）</button>
+        <button class="btn btn-outline btn-sm" id="adminExportAll">导出全部数据（JSON）</button>
+      </div>
+
+      <div class="section-title" style="font-size:0.95rem;"><i class="fas fa-list"></i> 最近 60 条使用记录</div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>时间</th><th>用户</th><th>类型</th><th>文件</th><th>引擎</th></tr></thead>
+        <tbody>${recent || '<tr><td colspan="5" style="text-align:center;color:#94a3b8;">暂无记录</td></tr>'}</tbody>
+      </table></div>
+
+      <div class="warn-box" style="margin-top:1rem;">
+        <b>数据范围</b>：以上全部数据来自<b>这台设备的浏览器存储</b>（纯静态站，没有服务器）。
+        要查看所有设备/所有用户的注册与使用情况，需要把账号与记录改存到云函数 + 数据库，见 <code>docs/账号与后台.md</code>。
+      </div>`;
+
+    box.querySelectorAll('[data-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const name = btn.dataset.user;
+        const us = loadUsers();
+        if (btn.dataset.act === 'reset') {
+          if (!confirm('把「' + name + '」的密码重置为 A123666？')) return;
+          us[name].pwd = await hashPwd(DEFAULT_ADMIN.password);
+          delete us[name].pwdPlainInit;
+          saveUsers(us);
+          showToast('已重置为 A123666');
+        } else if (btn.dataset.act === 'del') {
+          if (!confirm('删除用户「' + name + '」及其记录？')) return;
+          delete us[name];
+          saveUsers(us);
+          saveRecords(records.filter(r => r.username !== name));
+          renderAdmin();
+          showToast('已删除');
+        }
+      };
+    });
+    $('adminExportUsers').onclick = () => {
+      const rows = [['账号', '是否管理员', '注册时间', '最近使用', '次数']].concat(names.map(n => [
+        n, users[n].isAdmin ? '是' : '否',
+        new Date(users[n].createdAt || now).toLocaleString(),
+        users[n].lastLogin ? new Date(users[n].lastLogin).toLocaleString() : '从未登录',
+        records.filter(r => r.username === n).length
+      ]));
+      const csv = '\uFEFF' + rows.map(r => r.map(x => '"' + String(x).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+      download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), '灵译-用户列表.csv');
+    };
+    $('adminExportAll').onclick = () => {
+      const data = { exportedAt: new Date().toISOString(), users: loadUsers(), records: records };
+      download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), '灵译-后台数据.json');
+    };
+  }
+
+  /* ==================== 格式转换 ==================== */
+  let convertFiles = [];
+  const convertInput = $('convertFileInput');
+  $('convertUpload').addEventListener('click', () => convertInput.click());
+  convertInput.addEventListener('change', e => {
+    for (const f of e.target.files) {
+      const ext = (f.name.split('.').pop() || '').toLowerCase();
+      if (['pdf', 'docx', 'txt', 'md', 'markdown', 'png', 'jpg', 'jpeg'].indexOf(ext) < 0) {
+        showToast('暂不支持：' + f.name, true); continue;
+      }
+      convertFiles.push({ id: Date.now() + Math.random(), file: f, name: f.name, ext: ext, status: 'pending', message: '' });
+    }
+    convertInput.value = '';
+    renderConvertList();
+  });
+
+  function renderConvertList() {
+    const box = $('convertList');
+    if (!convertFiles.length) { box.innerHTML = ''; return; }
+    box.innerHTML = convertFiles.map(c => `<div class="file-item">
+      <div class="file-info">
+        <div class="file-name">${escapeHtml(c.name)} <span style="font-weight:400;color:#94a3b8;font-size:0.75rem">${bytes(c.file.size)}</span></div>
+        <div class="stage-hint">${escapeHtml(c.message || { pending: '等待转换', running: '转换中…', done: '完成', error: '失败' }[c.status])}</div>
+      </div>
+      <div class="file-actions">
+        ${c.blob ? `<button class="btn btn-primary btn-sm" data-dl="${c.id}">⬇ 下载</button>` : ''}
+        <button class="btn btn-danger btn-sm" data-del="${c.id}">🗑</button>
+      </div>
+    </div>`).join('');
+    box.querySelectorAll('[data-dl]').forEach(b => b.onclick = () => {
+      const c = convertFiles.find(x => String(x.id) === b.dataset.dl);
+      if (c && c.blob) download(c.blob, c.outName);
+    });
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      convertFiles = convertFiles.filter(x => String(x.id) !== b.dataset.del);
+      renderConvertList();
+    });
+  }
+
+  /* IR → Markdown（转换用，够用就好：标题、段落、表格、分栏递归）*/
+  function irToMarkdown(ir) {
+    const out = [];
+    const walk = (blocks, depth) => {
+      for (const b of blocks || []) {
+        if (!b) continue;
+        if (b.type === 'heading') out.push('#'.repeat(Math.min(6, b.level || 1)) + ' ' + (b.runs || []).map(r => r.t).join(''));
+        else if (b.type === 'paragraph') {
+          const t = (b.runs || []).map(r => r.t).join('').trim();
+          if (t) out.push(t);
+        } else if (b.type === 'code') out.push('```\n' + (b.text || '') + '\n```');
+        else if (b.type === 'hr') out.push('---');
+        else if (b.type === 'table') {
+          const rows = b.rows || [];
+          if (!rows.length) continue;
+          const cell = c => String((c && c.text) || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+          out.push('| ' + rows[0].map(cell).join(' | ') + ' |');
+          out.push('| ' + rows[0].map(() => '---').join(' | ') + ' |');
+          rows.slice(1).forEach(r => out.push('| ' + r.map(cell).join(' | ') + ' |'));
+        } else if (b.type === 'container') {
+          (b.columns || []).forEach(col => walk(col.blocks, depth + 1));
+        } else if (b.type === 'pagebreak') out.push('---');
+      }
+    };
+    walk(ir.blocks, 0);
+    return out.join('\n\n');
+  }
+
+  async function extractForConvert(c) {
+    if (c.ext === 'pdf' || c.ext === 'docx' || c.ext === 'txt' || c.ext === 'md' || c.ext === 'markdown') {
+      return await extractIR({ file: c.file, ext: c.ext, name: c.name }, m => { c.message = m; renderConvertList(); });
+    }
+    return null; /* 图片没有 IR */
+  }
+
+  /* 图片文件 → JPEG 字节 + 尺寸（图片型 PDF 用）*/
+  function imageToJpeg(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        const b64 = dataUrl.split(',')[1];
+        const bin = atob(b64);
+        const raw = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+        resolve({ w: canvas.width * 0.75, h: canvas.height * 0.75, pxW: canvas.width, pxH: canvas.height, jpeg: raw });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+      img.src = url;
+    });
+  }
+
+  /* PDF → 每页 JPEG（图片型 PDF）*/
+  async function pdfToJpegPages(file, onProgress) {
+    await window.ensureLib('pdfjsLib');
+    try {
+      if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions && !window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.js';
+      }
+    } catch (e) { }
+    const buf = await file.arrayBuffer();
+    const doc = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    const pages = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      if (onProgress) onProgress(`渲染第 ${i}/${doc.numPages} 页…`);
+      const page = await doc.getPage(i);
+      const vp = page.getViewport({ scale: 2 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const b64 = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+      const bin = atob(b64);
+      const raw = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) raw[k] = bin.charCodeAt(k);
+      pages.push({ w: vp.width / 2, h: vp.height / 2, pxW: canvas.width, pxH: canvas.height, jpeg: raw });
+    }
+    return pages;
+  }
+
+  async function convertOne(c) {
+    const target = $('convertTarget').value;
+    c.status = 'running'; c.message = '解析中…'; renderConvertList();
+    const base = baseName(c.name);
+
+    if (target === 'pdfimg') {
+      await window.ensureLib('docx');   /* 只为确保 vendor 已加载的副作用无所谓 */
+      const ov = window.LingyiPdfOverlay;
+      if (!ov || !ov.buildImagePdf) throw new Error('缺少 PDF 生成模块');
+      let pages;
+      if (c.ext === 'pdf') pages = await pdfToJpegPages(c.file, m => { c.message = m; renderConvertList(); });
+      else if (['png', 'jpg', 'jpeg'].indexOf(c.ext) >= 0) {
+        c.message = '读取图片…'; renderConvertList();
+        pages = [await imageToJpeg(c.file)];
+      } else throw new Error('只有 PDF 和图片能转成图片型 PDF');
+      c.message = '生成 PDF…'; renderConvertList();
+      const outBytes = ov.buildImagePdf(pages, { title: base });
+      c.blob = new Blob([outBytes], { type: 'application/pdf' });
+      c.outName = base + '.pdf';
+    } else if (['png', 'jpg', 'jpeg'].indexOf(c.ext) >= 0) {
+      throw new Error('图片请选「图片型 PDF」作为目标格式');
+    } else {
+      const ir = await extractForConvert(c);
+      if (!ir) throw new Error('无法解析该文件');
+      const opts = { title: base, bodySize: ir.bodySize, fileName: base };
+      if (target === 'docx') {
+        await window.ensureLib('docx');
+        const r = await rd.renderDocx(ir, Object.assign({ docx: window.docx, fileName: base }, opts));
+        c.blob = r.blob; c.outName = r.filename;
+      } else if (target === 'txt') {
+        c.blob = new Blob(['\uFEFF' + rh.renderText(ir, opts)], { type: 'text/plain;charset=utf-8' });
+        c.outName = base + '.txt';
+      } else if (target === 'md') {
+        c.blob = new Blob([irToMarkdown(ir)], { type: 'text/markdown;charset=utf-8' });
+        c.outName = base + '.md';
+      } else if (target === 'html') {
+        c.blob = new Blob([rh.renderDocument(ir, opts)], { type: 'text/html;charset=utf-8' });
+        c.outName = base + '.html';
+      }
+    }
+    c.status = 'done'; c.message = '完成 · ' + c.outName;
+    addRecord({ name: c.name, outFmt: target, targetLang: '', engine: 'convert' }, c.outName, 'convert');
+    renderConvertList();
+    showToast('转换完成：' + c.outName);
+    download(c.blob, c.outName);
+  }
+
+  $('doConvertBtn').addEventListener('click', async () => {
+    if (!convertFiles.length) { showToast('请先选择文件', true); return; }
+    const btn = $('doConvertBtn');
+    btn.disabled = true;
+    for (const c of convertFiles) {
+      if (c.status === 'done') continue;
+      try { await convertOne(c); } catch (err) {
+        console.error(err);
+        c.status = 'error'; c.message = '失败：' + err.message;
+        renderConvertList();
+        showToast('转换失败：' + err.message, true);
+      }
+    }
+    btn.disabled = false;
+  });
+
+  /* ==================== 二维码（扫码打开）====================
+   * 注意两个真实场景的坑：
+   *  1) 直接双击 html 文件（file://）时，手机扫了也打不开 —— 必须给出明确提示；
+   *  2) 网址带 #hash 或 ?查询参数时二维码会变长、更难扫，这里统一用干净的地址。
+   */
+  const LS_QR_URL = 'lingyi_qr_url_v1';
+  function cleanAppUrl() {
+    const saved = localStorage.getItem(LS_QR_URL);
+    if (saved) return saved;
+    try {
+      const u = new URL(location.href);
+      if (u.protocol === 'file:') return '';
+      return u.origin + u.pathname;
+    } catch (e) { return ''; }
+  }
+  function initQr() {
+    const url = cleanAppUrl();
+    const tip = $('qrTip');
+    $('qrUrlText').textContent = url || '（本地文件方式打开，无法手机访问）';
+    /* 二维码库是 <script src> 加载的，可能慢半拍（或本地打开时 404）：
+     * 没就绪就先 ensureLib 异步补一次，补上后再重画，避免"二维码位置一片空白"。 */
+    if (!window.QRCode) {
+      if (tip) tip.textContent = '正在加载二维码组件…';
+      if (window.ensureLib) {
+        window.ensureLib('QRCode').then(function (ok) {
+          if (ok && window.QRCode) initQr();
+          else if (tip) tip.textContent = '二维码库未加载，可点下方「复制链接」手动分享。';
+        });
+      } else if (tip) {
+        tip.textContent = '二维码库未加载，可点下方「复制链接」手动分享。';
+      }
+      return;
+    }
+    try { $('qrContainer').innerHTML = ''; } catch (e) { }
+    $('qrLargeContainer').innerHTML = '';
+    if (!url) {
+      if (tip) tip.innerHTML = '当前是<b>本地文件</b>方式打开（地址以 file:// 开头），手机扫码访问不到。<br>请把整个文件夹上传到 GitHub Pages / 任意静态托管，再用网址打开本页。';
+      try { $('qrContainer').innerHTML = '<div style="font-size:18px;line-height:36px;text-align:center;color:#94a3b8;">—</div>'; } catch (e) { }
+      return;
+    }
+    new QRCode($('qrContainer'), { text: url, width: 36, height: 36, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L });
+    new QRCode($('qrLargeContainer'), { text: url, width: 200, height: 200, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H });
+    if (tip) tip.innerHTML = '手机与这台电脑连同一个网络后扫码即可打开；部署到 GitHub Pages 后，任何设备都能访问。';
+  }
+  $('qrSection').addEventListener('click', () => {
+    initQr();
+    $('qrZoomModal').classList.add('active');
+  });
+  $('closeQrZoom').addEventListener('click', () => $('qrZoomModal').classList.remove('active'));
+  $('closeQrZoom2').addEventListener('click', () => $('qrZoomModal').classList.remove('active'));
+  $('qrZoomModal').addEventListener('click', e => { if (e.target === $('qrZoomModal')) $('qrZoomModal').classList.remove('active'); });
+  $('copyLinkBtn').addEventListener('click', async () => {
+    const url = cleanAppUrl();
+    if (!url) { showToast('本地文件方式打开，没有可分享的网址', true); return; }
+    try { await navigator.clipboard.writeText(url); showToast('链接已复制'); }
+    catch (e) { prompt('复制下面的链接：', url); }
+  });
 
   /* ==================== 微信环境提示 ==================== */
   if (/MicroMessenger/i.test(navigator.userAgent)) {
     document.querySelectorAll('.mobile-warning').forEach(el => el.style.display = 'block');
   }
 
-  updateLoginUI();
-  initTools();
-  renderFiles();
-  renderCompleted();
+  /* ==================== 启动 ==================== */
+  (async function boot() {
+    const users = ensureAdmin();
+    /* 首次运行：把 admin 的占位哈希换成真实哈希（密码 A123666）*/
+    if (users[DEFAULT_ADMIN.username] && users[DEFAULT_ADMIN.username].pwdPlainInit) {
+      users[DEFAULT_ADMIN.username].pwd = await hashPwd(DEFAULT_ADMIN.password);
+      delete users[DEFAULT_ADMIN.username].pwdPlainInit;
+      saveUsers(users);
+    }
+    state.currentUser = currentUser();
+    afterAuthChange();
+    initQr();
+    initTools();
+    renderFiles();
+    renderCompleted();
+    renderConvertList();
+  })();
 })();
 </script>
 </body>

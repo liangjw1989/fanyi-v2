@@ -51,14 +51,44 @@ const hasFallback = CDN_FALLBACKS.every(c => html.includes(c));
 console.log('第三方库加载方式: ' + (hasFallback ? '本地 vendor 优先 + CDN 兜底 ✓' : '未检测到兜底加载 ✗'));
 if (!hasFallback) missingModule++;
 
+/* 页面结构里"必须存在"的 id。
+ * 2.9.0 起登录/历史改成独立页面（#view-account / #view-history），
+ * 原来是弹窗（loginModal/historyModal），这里同步更新。 */
 const ids = ['translateFileInput', 'translateUpload', 'translateFileList', 'completedList', 'toast',
-  'loginBtn', 'loginStatus', 'historyBtn', 'logoutBtn', 'loginModal', 'closeLoginModal', 'doLoginBtn',
-  'loginUsername', 'loginPassword', 'historyModal', 'closeHistoryModal', 'historyList',
-  'qrSection', 'qrContainer', 'qrZoomModal', 'closeQrZoom', 'qrLargeContainer',
+  'tabbar', 'view-translate', 'view-convert', 'view-history', 'view-account', 'view-admin',
+  'loginBtn', 'userChip', 'userName', 'userAvatar', 'adminTab',
+  'accountBody', 'historyBody', 'adminBody',
+  'convertFileInput', 'convertUpload', 'convertTarget', 'doConvertBtn', 'convertList',
+  'qrSection', 'qrContainer', 'qrZoomModal', 'closeQrZoom', 'qrLargeContainer', 'copyLinkBtn',
   'toggleToolsBtn', 'toolsPanel', 'termsText', 'optProtectSymbols', 'optUseTM',
   'tmStats', 'tmExport', 'tmImport', 'tmClear', 'loadAcademicTerms',
   'apiUrlInput', 'saveApiBtn', 'testApiBtn', 'apiStatus',
   'exportDiagBtn', 'exportDiagTextBtn', 'diagStatus'];
 const missing = ids.filter(id => !new RegExp('id="' + id + '"').test(html));
 console.log('DOM id 检查：缺失 ' + (missing.length ? missing.join(', ') : '无'));
+
+/* 反向检查：脚本里 $('xxx') 引用的 id 必须在 HTML 里存在 —— 这类笔误就是
+ * "点按钮没反应 / ReferenceError" 的常见来源，静态查一遍比开浏览器猜快。 */
+const scriptText = blocks.join('\n');
+const used = new Set();
+for (const m of scriptText.matchAll(/\$\('([A-Za-z0-9_-]+)'\)/g)) used.add(m[1]);
+const dynamicIds = new Set(['toast']);
+const dangling = [...used].filter(id => !dynamicIds.has(id) && !new RegExp('id="' + id + '"').test(html));
+console.log('脚本引用的 DOM id：' + used.size + ' 个，找不到的 ' + (dangling.length ? dangling.join(', ') : '无'));
+missing.push(...dangling);
+
+/* 输出格式必须是"还没被砍掉"的那几种 */
+const OUT_WHITELIST = ['docx', 'pdf-inplace', 'bilingual-stack', 'txt'];
+const outBlock = /const OUT_FMT = \{([\s\S]*?)\};/.exec(html);
+if (outBlock) {
+  const keys = [...outBlock[1].matchAll(/^\s*'?([\w-]+)'?\s*:/gm)].map(m => m[1]);
+  const extra = keys.filter(k => OUT_WHITELIST.indexOf(k) < 0);
+  console.log('输出格式：' + keys.join(' / ') + (extra.length ? '  ← 多余：' + extra.join(',') : ' ✓'));
+  if (extra.length) missing.push('多余输出格式 ' + extra.join(','));
+} else {
+  console.log('输出格式：未找到 OUT_FMT');
+  missing.push('OUT_FMT');
+}
+
 process.exit(bad || missing.length || missingModule ? 1 : 0);
+

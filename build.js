@@ -56,6 +56,21 @@ for (const a of ASSETS) {
 for (const f of OPTIONAL_FILES) {
   if (fs.existsSync(path.join(ROOT, f))) fs.copyFileSync(path.join(ROOT, f), path.join(DIST, f));
 }
+/* vendor/ 里的 pdf.js、docx、二维码库走的是相对路径 ./vendor/…：
+ * dist/index.html 放在 dist/ 下，不把 vendor 一起复制过去的话，
+ * 单独把 dist 拷给别人（或本地双击打开）时这些库全都 404 —— 二维码、PDF 解析都用不了。 */
+const VENDOR = path.join(ROOT, 'vendor');
+if (fs.existsSync(VENDOR)) {
+  fs.mkdirSync(path.join(DIST, 'vendor'), { recursive: true });
+  if (typeof fs.cpSync === 'function') {
+    fs.cpSync(VENDOR, path.join(DIST, 'vendor'), { recursive: true });
+  } else {
+    for (const f of fs.readdirSync(VENDOR)) {
+      const from = path.join(VENDOR, f);
+      if (fs.statSync(from).isFile()) fs.copyFileSync(from, path.join(DIST, 'vendor', f));
+    }
+  }
+}
 
 /* ---- 3. 生成单文件版：把 ./src/*.js 替换成内联脚本 ---- */
 const pkgVersion = (function () {
