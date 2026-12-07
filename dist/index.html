@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.0
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.1
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -4097,7 +4097,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.0 | sha256:5392767831d97004 | 2026-12-07 -->
+<!-- build: v2.9.1 | sha256:a47db446a133c7b3 | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -7063,7 +7063,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.0';
+  const VERSION = '2.9.1';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
@@ -8372,7 +8372,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         <td>${r.type === 'convert' ? '<span class="chip gray">转换</span>' : '<span class="chip">翻译</span>'}</td>
         <td class="wrap">${escapeHtml(r.filename)}</td>
         <td class="wrap">${escapeHtml(r.output || '')}</td>
-        <td>${escapeHtml(ENGINE_LABEL[r.engine] || r.engine || '')}${r.fmt ? ' · ' + escapeHtml(r.fmt) : ''}</td>
+        <td>${(() => { const e = ENGINE_LABEL[r.engine] || r.engine || ''; const f = r.fmt || ''; return escapeHtml(e && f ? e + ' · ' + f : (e || f)); })()}</td>
       </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#94a3b8;">没有匹配的记录</td></tr>';
     };
     paint();
