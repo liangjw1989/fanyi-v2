@@ -253,6 +253,51 @@ function fallbackChain(engine) {
     return chain;
 }
 
+/* ==================== 管理员鉴权（账号密码只放在云函数环境变量里） ====================
+ * 为什么放这里：前端是公开的静态网页，把管理员密码写进 JS 等于把密码贴在墙上。
+ * 放在云函数环境变量里（ADMIN_USER / ADMIN_PASS），前端只能"提交一次猜测"，
+ * 猜错了就拒绝，密码本身永远不出现在浏览器里。
+ * 需要的前端请求：{ "action": "adminLogin", "username": "...", "password": "..." }
+ */
+const ADMIN_TOKEN_TTL = parseInt(process.env.ADMIN_TOKEN_TTL || '7200', 10);   // 令牌有效期（秒）
+
+function adminSecret() {
+    return process.env.ADMIN_TOKEN_SECRET || process.env.ADMIN_PASS || '';
+}
+
+/* 令牌：HMAC(用户名|过期时间)，服务端与前端都不需要存会话 */
+function signAdminToken(user, exp) {
+    const secret = adminSecret();
+    if (!secret) return '';
+    return crypto.createHmac('sha256', secret).update(String(user) + '|' + exp).digest('hex');
+}
+
+function adminLogin(body) {
+    const wantUser = process.env.ADMIN_USER || 'admin';
+    const wantPass = process.env.ADMIN_PASS || '';
+    if (!wantPass) {
+        // 没配置就别开放登录，免得"空密码即管理员"
+        return { code: -1, result: '云函数未设置管理员密码：请配置环境变量 ADMIN_PASS（可选 ADMIN_USER，默认 admin）', reason: 'not_configured' };
+    }
+    const user = String(body.username || '');
+    const pass = String(body.password || '');
+    // 先各自哈希再比较，长度固定，避免按长度/时序猜密码
+    const a = crypto.createHash('sha256').update(user + '\u0000' + pass).digest();
+    const b = crypto.createHash('sha256').update(wantUser + '\u0000' + wantPass).digest();
+    if (!crypto.timingSafeEqual(a, b)) {
+        return { code: 403, result: '账号或密码不正确', reason: 'bad_credentials' };
+    }
+    const exp = Math.floor(Date.now() / 1000) + ADMIN_TOKEN_TTL;
+    return {
+        code: 0,
+        result: 'ok',
+        username: wantUser,
+        token: signAdminToken(wantUser, exp),
+        exp: exp,
+        ttl: ADMIN_TOKEN_TTL
+    };
+}
+
 /* ==================== 云函数主入口 ==================== */
 exports.main_handler = async (event, context) => {
     // 统一响应：带上 CORS 头，方便网页端（file:// 或 GitHub Pages）直接调用
@@ -276,6 +321,13 @@ exports.main_handler = async (event, context) => {
     }
     body = body || {};
 
+    // 管理员登录：账号密码只存在云函数环境变量里，前端拿不到
+    if (body.action === 'adminLogin') {
+        const r = adminLogin(body);
+        console.log('[adminLogin] ' + (r.code === 0 ? '成功 ' : '失败 ') + (body.username || '(空)'));
+        return reply(r.code === 0 ? 200 : (r.reason === 'bad_credentials' ? 401 : 400), r);
+    }
+
     // 健康检查 / 前端的"测试连接"按钮（没有 text 时返回服务状态）
     const text = body.text || '';
     if (!text) {
@@ -288,7 +340,8 @@ exports.main_handler = async (event, context) => {
         return reply(200, {
             code: 0,
             result: '服务正常。已配置引擎：' + (ready.length ? ready.join(', ') : '无'),
-            engines: has
+            engines: has,
+            admin: !!process.env.ADMIN_PASS
         });
     }
 

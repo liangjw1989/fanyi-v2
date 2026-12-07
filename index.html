@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.1
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.2
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -285,11 +285,14 @@
 
     <!-- ==================== 术语库 / 翻译记忆 / 符号保护 ==================== -->
     <div style="margin-top:0.9rem;">
-      <button class="btn btn-outline btn-sm" id="toggleToolsBtn">⚙️ 术语库 · 翻译记忆 · 符号保护</button>
+      <button class="btn btn-outline btn-sm" id="toggleToolsBtn">⚙️ 质量选项 · 术语库</button>
       <span id="toolsSummary" style="font-size:0.78rem; color:#64748b; margin-left:0.6rem;"></span>
     </div>
 
     <div id="toolsPanel" style="display:none; margin-top:0.8rem; border:1px solid var(--border); border-radius:1rem; padding:1rem; background:#fff;">
+      <!-- 服务地址 / 诊断报告 / 中文字体 属于"设置项"，启动时会被搬到「我的 → 设置」，
+           留在这一页只会让人以为填表才是翻译的前置动作。 -->
+      <div id="blkAdvanced">
       <div style="font-weight:600; margin-bottom:0.6rem;">🔌 翻译服务设置</div>
       <div style="font-size:0.78rem; color:#64748b; margin-bottom:0.3rem;">
         填入你自己的翻译服务（云函数）地址。程序里<b>不保存任何密钥</b>：
@@ -343,8 +346,7 @@
       <div id="fontStatus" style="font-size:0.75rem; color:#94a3b8; margin-bottom:0.6rem;">
         尚未选择字体
       </div>
-
-      <hr style="border:0; border-top:1px dashed #e2e8f0; margin:0.8rem 0;">
+      </div><!-- /blkAdvanced（已移到「我的 → 设置」） -->
 
       <div style="font-weight:600; margin-bottom:0.6rem;">🛡️ 翻译质量控制</div>
 
@@ -444,6 +446,14 @@
     <div class="card">
       <div class="section-title"><i class="fas fa-user"></i> 我的账号</div>
       <div id="accountBody"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title"><i class="fas fa-sliders"></i> 设置</div>
+      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:0.6rem;">
+        这里是「翻译服务地址 / 中文字体 / 诊断报告」。日常翻译不用改，配一次即可。
+      </div>
+      <div id="accountSettings"></div>
     </div>
   </div>
 
@@ -4097,7 +4107,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.1 | sha256:a47db446a133c7b3 | 2026-12-07 -->
+<!-- build: v2.9.2 | sha256:49d1b0771eddd956 | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -7063,7 +7073,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.1';
+  const VERSION = '2.9.2';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
@@ -8077,6 +8087,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   const LS_USERS = 'lingyi_users_v2';
   const LS_SESSION = 'lingyi_session_v2';
   const LS_RECORDS = 'lingyi_records_v2';
+  const LS_ADMIN_TOKEN = 'lingyi_admin_token_v1';   // 云端管理员令牌（{token, exp, source, username}）
   const DEFAULT_ADMIN = { username: 'admin', password: 'A123666' };
 
   function loadUsers() { try { return JSON.parse(localStorage.getItem(LS_USERS) || '{}'); } catch (e) { return {}; } }
@@ -8121,7 +8132,52 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (!name) return null;
     const u = loadUsers()[name];
     if (!u) return null;
-    return { username: u.username, isAdmin: !!u.isAdmin, createdAt: u.createdAt, count: u.count || 0, lastLogin: u.lastLogin || 0 };
+    let adminCloud = false, tokenExp = 0;
+    if (u.isAdmin) {
+      try {
+        const t = JSON.parse(localStorage.getItem(LS_ADMIN_TOKEN) || 'null');
+        if (t && t.token && (!t.exp || t.exp * 1000 > Date.now())) { adminCloud = t.source === 'cloud'; tokenExp = t.exp || 0; }
+      } catch (e) { }
+    }
+    return { username: u.username, isAdmin: !!u.isAdmin, createdAt: u.createdAt, count: u.count || 0, lastLogin: u.lastLogin || 0, adminCloud: adminCloud, adminExp: tokenExp };
+  }
+
+  /* ==================== 管理员登录：密码在云函数里，不在前端 ====================
+   * 前端只把「一次猜测」发过去，猜错了就 403；真实的 ADMIN_USER / ADMIN_PASS
+   * 只存在于云函数环境变量。成功时云端返回一个 HMAC 令牌（带过期时间）。
+   * 如果云函数还是旧版本（不认 action），才退回本机默认密码并提示去升级。
+   */
+  async function cloudAdminLogin(username, password) {
+    const api = (getApiUrl() || '').trim();
+    if (!api) return { ok: false, reason: 'no_api', msg: '还没有配置翻译服务地址' };
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 12000) : null;
+    try {
+      const res = await fetch(api, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'adminLogin', username: username, password: password }),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      const raw = await res.text();
+      let data = null;
+      try { data = JSON.parse(raw); } catch (e) { return { ok: false, reason: 'unsupported', msg: '服务返回的不是 JSON' }; }
+      if (data && data.code === 0 && data.token) {
+        return { ok: true, token: data.token, exp: data.exp || 0, username: data.username || username };
+      }
+      if (data && data.reason === 'bad_credentials') return { ok: false, reason: 'bad', msg: '账号或密码不正确' };
+      if (data && data.reason === 'not_configured') return { ok: false, reason: 'not_configured', msg: data.result || '云函数未设置管理员密码' };
+      return { ok: false, reason: 'unsupported', msg: (data && data.result) || ('HTTP ' + res.status) };
+    } catch (e) {
+      return { ok: false, reason: 'offline', msg: '连不上翻译服务（' + (e && e.message ? e.message : '网络错误') + '）' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function setAdminToken(obj) {
+    if (obj) localStorage.setItem(LS_ADMIN_TOKEN, JSON.stringify(obj));
+    else localStorage.removeItem(LS_ADMIN_TOKEN);
   }
 
   async function register(username, password) {
@@ -8144,25 +8200,53 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     const users = ensureAdmin();
     const u = users[username];
     if (!u) { showToast('账号不存在，请先注册', true); return false; }
-    /* 首个管理员：首次登录时把占位哈希换成真实哈希 */
-    if (u.pwdPlainInit && u.isAdmin && password === DEFAULT_ADMIN.password) {
-      u.pwd = await hashPwd(password);
-      delete u.pwdPlainInit;
-    } else if (u.pwdPlainInit && u.isAdmin) {
-      showToast('管理员密码不对', true); return false;
+
+    /* ---- 管理员：优先交给云函数校验（密码不在前端代码里） ---- */
+    if (u.isAdmin) {
+      const r = await cloudAdminLogin(username, password);
+      if (r.ok) {
+        u.lastLogin = Date.now();
+        delete u.pwdPlainInit;
+        saveUsers(users);
+        setAdminToken({ token: r.token, exp: r.exp, source: 'cloud', username: username });
+        localStorage.setItem(LS_SESSION, username);
+        state.currentUser = currentUser();
+        afterAuthChange();
+        showToast('欢迎，管理员（云端鉴权）');
+        return true;
+      }
+      if (r.reason === 'bad' || r.reason === 'not_configured') { showToast(r.msg, true); return false; }
+      /* 云端还是旧版 / 连不上：退回本机默认密码，但要明确告知，别让人以为已经安全 */
+      const localOk = u.pwdPlainInit
+        ? (password === DEFAULT_ADMIN.password)
+        : (u.pwd === await hashPwd(password));
+      if (!localOk) { showToast('密码错误', true); return false; }
+      u.lastLogin = Date.now();
+      if (u.pwdPlainInit) { u.pwd = await hashPwd(password); delete u.pwdPlainInit; }
+      saveUsers(users);
+      setAdminToken({ token: '', exp: 0, source: 'local', username: username });
+      localStorage.setItem(LS_SESSION, username);
+      state.currentUser = currentUser();
+      afterAuthChange();
+      showToast('已用本机默认密码登录（' + r.msg + '）。建议把管理员密码迁到云函数，见 docs/账号与后台.md', true);
+      return true;
     }
+
+    /* ---- 普通用户：本地哈希校验 ---- */
     if (u.pwd !== await hashPwd(password)) { showToast('密码错误', true); return false; }
     u.lastLogin = Date.now();
     saveUsers(users);
+    setAdminToken(null);
     localStorage.setItem(LS_SESSION, username);
     state.currentUser = currentUser();
     afterAuthChange();
-    showToast('欢迎，' + (u.isAdmin ? '管理员' : username));
+    showToast('欢迎，' + username);
     return true;
   }
 
   function logout() {
     localStorage.removeItem(LS_SESSION);
+    setAdminToken(null);
     state.currentUser = null;
     state.completed = [];
     afterAuthChange();
@@ -8173,6 +8257,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   async function changePwd(oldPwd, newPwd) {
     const cu = state.currentUser;
     if (!cu) return false;
+    /* 管理员密码是云函数环境变量 ADMIN_PASS，浏览器改不了它——
+     * 在这里假装改成功只会让人以为自己换了密码。 */
+    if (cu.isAdmin) {
+      showToast('管理员密码在云函数环境变量 ADMIN_PASS 里改（腾讯云控制台 → 函数管理 → 函数配置 → 环境变量），改完重开本页即可', true);
+      return false;
+    }
     const users = loadUsers();
     const u = users[cu.username];
     if (!u) return false;
@@ -8309,6 +8399,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
             ${cu.isAdmin ? '<span class="chip" style="margin-left:0.4rem;">管理员</span>' : ''}
           </div>
           <div class="muted">注册于 ${new Date(cu.createdAt || Date.now()).toLocaleString()} · 累计 ${records.length} 次</div>
+          ${cu.isAdmin ? `<div class="muted" style="margin-top:0.2rem;">管理员鉴权：${cu.adminCloud
+            ? '<b style="color:#10b981;">云函数（密码不在前端）</b>'
+            : '<b style="color:#e67e22;">本机默认密码（云函数未升级，建议迁移）</b>'}</div>` : ''}
         </div>
       </div>
       <div class="stat-grid" style="margin-bottom:1rem;">
@@ -8317,6 +8410,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       </div>
       <div class="field"><label>原密码</label><input id="pwdOld" type="password" autocomplete="current-password"></div>
       <div class="field"><label>新密码（至少 6 位）</label><input id="pwdNew" type="password" autocomplete="new-password"></div>
+      ${cu.isAdmin ? '<div class="warn-box" style="margin-bottom:0.6rem;">管理员密码由云函数环境变量 <code>ADMIN_PASS</code> 决定，改密码请到腾讯云控制台改那个变量（浏览器里没有权限改它）。</div>' : ''}
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
         <button class="btn btn-primary btn-sm" id="doChangePwd">修改密码</button>
         <button class="btn btn-outline btn-sm" id="goHistory">查看历史记录</button>
@@ -8733,7 +8827,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     }
     new QRCode($('qrContainer'), { text: url, width: 36, height: 36, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L });
     new QRCode($('qrLargeContainer'), { text: url, width: 200, height: 200, colorDark: '#1e293b', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H });
-    if (tip) tip.innerHTML = '手机与这台电脑连同一个网络后扫码即可打开；部署到 GitHub Pages 后，任何设备都能访问。';
+    if (tip) tip.innerHTML = '扫码在手机上打开本应用（地址与当前页面相同）。';
   }
   $('qrSection').addEventListener('click', () => {
     initQr();
@@ -8755,7 +8849,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   }
 
   /* ==================== 启动 ==================== */
+  /* 把「服务地址 / 中文字体 / 诊断报告」搬到「我的 → 设置」。
+   * 用 appendChild 搬真实节点（不是复制），所以 id 与已绑定的事件全部保留。 */
+  function moveAdvancedSettings() {
+    const blk = $('blkAdvanced');
+    const box = $('accountSettings');
+    if (blk && box) box.appendChild(blk);
+  }
+
   (async function boot() {
+    moveAdvancedSettings();
     const users = ensureAdmin();
     /* 首次运行：把 admin 的占位哈希换成真实哈希（密码 A123666）*/
     if (users[DEFAULT_ADMIN.username] && users[DEFAULT_ADMIN.username].pwdPlainInit) {
