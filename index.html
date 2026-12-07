@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.11
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.12
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -1145,6 +1145,113 @@
     return best;
   }
 
+  /**
+   * 页面"栏分界中点"：直接按**片段级**的横向覆盖找空白走廊。
+   *
+   * 为什么不能按"行"找：期刊双栏的行经常被 groupLines 按 y 并成一条融合行
+   * （左右栏同一基线，实测 y 只差 2.2pt），于是"行"几乎全是整页宽，
+   * 按行算覆盖率永远算不出走廊（真实故障：Frontiers 论文第 6 页）。
+   * 但**片段**是可靠的：左栏片段右缘 ≤290.7，右栏片段左缘恒为 304.9。
+   *
+   * 判据：内容宽 25%~78% 区间内，找"没有任何片段覆盖"的连续带（≥8pt，
+   * 期刊栏间距实测 13~14pt；句内空格只有 2~3pt，不会形成 8pt 的净空），
+   * 取最宽者；再要求走廊两侧各有 ≥10 个片段，避免把居中的短行误判成栏。
+   */
+  function pageColumnGutter(lines, contentW) {
+    const ls = lines || [];
+    if (ls.length < 8) return null;
+    const raw = [];
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const l of ls) {
+      /* 表格行不参与：表头单元格常横跨栏缝（实测 "Heterogeneity tests" 压在 265~346），
+       * 会把整页唯一的走廊抹掉，导致"正文双栏 + 底部通栏表格"的页找不到栏。 */
+      if (countCells(l, 20) >= 3) continue;
+      for (const it of (l.items || [])) {
+        raw.push(it);
+        if (it.x0 < minX) minX = it.x0;
+        if (it.x1 > maxX) maxX = it.x1;
+        if (it.y0 < minY) minY = it.y0;
+        if (it.y0 > maxY) maxY = it.y0;
+      }
+    }
+    if (!isFinite(minX) || raw.length < 20) return null;
+    /* 页眉页脚不参与：期刊页码常正好排在栏缝里（实测 "06" 落在 293.5~302），
+     * 会把 14pt 的栏缝切碎成两段 3pt，导致找不到走廊。 */
+    const H = Math.max(1, maxY - minY);
+    const pad = H * 0.06;
+    const all = raw.filter(it => it.y0 >= minY + pad && it.y0 <= maxY - pad);
+    if (all.length < 15) return null;
+    const W = Math.max(1, contentW || (maxX - minX));
+    const bin = 2;
+    const n = Math.ceil((W + 2) / bin);
+    const cover = new Array(n);
+    for (let i = 0; i < n; i++) cover[i] = 0;
+    for (const it of all) {
+      const a = Math.max(0, Math.floor((it.x0 - minX) / bin));
+      const b = Math.min(n - 1, Math.ceil((it.x1 - minX) / bin) - 1);
+      for (let i = a; i <= b; i++) cover[i]++;
+    }
+    const lo = Math.floor(n * 0.25);
+    const hi = Math.ceil(n * 0.78);
+    /* 容忍极少数"横跨栏缝"的零散片段：表格标题、跨栏图注实测会压到栏缝边缘
+     * （第 6 页的 "Heterogeneity tests and Test for directi…" 伸到 299）。正文内部
+     * 每个 x 会被几乎全部行覆盖（几十上百个片段），所以 3% 的容忍量不会误判。 */
+    const tol = Math.max(1, Math.round(all.length * 0.03));
+    let best = null, bestW = 0;
+    for (let i = lo; i <= hi; i++) {
+      if (cover[i] > tol) continue;
+      let j = i;
+      while (j + 1 <= hi && cover[j + 1] <= tol) j++;
+      const w = (j - i + 1) * bin;
+      if (w >= 8 && w > bestW) {
+        bestW = w;
+        best = minX + ((i + j + 1) * bin) / 2;
+      }
+      i = j;
+    }
+    if (best == null) return null;
+    const leftN = all.filter(it => it.x1 <= best - 2).length;
+    const rightN = all.filter(it => it.x0 >= best + 2).length;
+    if (leftN < 10 || rightN < 10) return null;
+    return best;
+  }
+
+  /**
+   * 页面"栏起点"（用于**栏间几乎无空隙**的版式）。
+   *
+   * 期刊双栏的栏间距常常只有 4~8pt（排得紧），`pageBodyLeft` 要求"≥20pt 宽空档"
+   * 因此一个票都收不到 → 返回 null → 整页被当成单栏、左右栏逐行交替，
+   * 句子被拦腰截断（真实故障：Frontiers 论文第 6 页"讨论"整段读不通）。
+   *
+   * 这里改成统计**所有片段的左起点**：双栏页里右栏首字会整齐地落在同一 x 上
+   * （每个右栏行贡献一票），这个 x 就是栏起点。只取页面中部 25%~78% 区间，
+   * 并要求票数够多（≥6 且 ≥总行数的 12%）。
+   */
+  function pageColumnStart(lines, contentW) {
+    const ls = lines || [];
+    if (ls.length < 8) return null;
+    const votes = {};
+    let minX = Infinity;
+    for (const l of ls) {
+      const items = (l.items || []).slice().sort((a, b) => a.x0 - b.x0);
+      if (!items.length) continue;
+      if (items[0].x0 < minX) minX = items[0].x0;
+      const x = Math.round(items[0].x0 / 2) * 2;
+      votes[x] = (votes[x] || 0) + 1;
+    }
+    if (!isFinite(minX)) return null;
+    const need = Math.max(6, Math.ceil(ls.length * 0.12));
+    let best = null, bestN = 0;
+    for (const k of Object.keys(votes)) {
+      const x = Number(k);
+      const rel = (x - minX) / Math.max(1, contentW);
+      if (rel < 0.25 || rel > 0.78) continue;
+      if (votes[k] > bestN) { bestN = votes[k]; best = x; }
+    }
+    if (best == null || bestN < need) return null;
+    return best;
+  }
+
   function splitWideGapLines(lines, contentW, minGap) {
     const gapBase = minGap || 20;
 
@@ -1177,59 +1284,85 @@
       }
     }
 
-    /* 正文栏左边界：优先在这里切，最稳 */
-    const bodyLeft = pageBodyLeft(lines, contentW);
+    /* 正文栏左边界：优先在这里切，最稳。
+     * 栏间距很窄（4~8pt）的版式收不到"宽空档"票，退一步用"右栏首字跳变的众数"，
+     * 再退一步用"行首 x 的众数"。多个候选里挑真正能切开最多行的那个。*/
+    const fusedCount = lines.filter(l => ((l.x1 || 0) - (l.x0 || 0)) > contentW * 0.6).length;
+    const cands = [];
+    const pushCand = (v) => { if (v != null && cands.indexOf(v) < 0) cands.push(v); };
+    pushCand(pageBodyLeft(lines, contentW));
+    pushCand(pageColumnGutter(lines, contentW));
+    pushCand(pageColumnStart(lines, contentW));
 
-    const out = [];
-    for (const ln of lines) {
-      const items = (ln.items || []).slice().sort((a, b) => a.x0 - b.x0);
-      if (items.length < 2) { out.push(ln); continue; }
-      const spanW = (ln.x1 || 0) - (ln.x0 || 0);
-      const sizeRef = ln.size || 10;
-      const gapMin = minGap || Math.max(20, sizeRef * 2);
-      const jumpMin = Math.max(60, contentW * 0.15);
+    const cutAll = (bodyLeft) => {
+      const out = [];
+      let cuts = 0;
+      for (const ln of lines) {
+        const items = (ln.items || []).slice().sort((a, b) => a.x0 - b.x0);
+        if (items.length < 2) { out.push(ln); continue; }
+        /* 表格行（被宽空档分出 ≥3 格）不在这里切：切了表就散成两列文字 */
+        if (countCells(ln, Math.max(20, gapBase)) >= 3) { out.push(ln); continue; }
+        const spanW = (ln.x1 || 0) - (ln.x0 || 0);
+        const sizeRef = ln.size || 10;
+        const gapMin = minGap || Math.max(20, sizeRef * 2);
+        const jumpMin = Math.max(60, contentW * 0.15);
 
-      /* ① 已知正文栏左边界：**只拆"起点在边界左侧"的行**（真正的跨栏）。
-       *    不能在这一步之外乱切 —— 正文行内部常有双空格（宽度可到 20pt+），
-       *    按"空档宽度"去切会把一句话切成两段，译文中间那句就丢了
-       *    （真实故障，已用渲染截图确认）。
-       *
-       *    注意容差：正文段落的首行常有缩进（实测 x=166 与 x=188 两种），
-       *    所以"从边界开始"要允许最多一个缩进量（约 2.5 倍字号），
-       *    只允许 ±8pt 会漏掉所有缩进行，导致 "Accepted: ...In recent years," 这类拼接残留。 */
-      let cutAt = null;
-      if (bodyLeft != null) {
-        if (items[0].x0 < bodyLeft - 24) {
-          const tol = Math.max(8, sizeRef * 2.5);
+        /* ① 已知正文栏左边界：**只拆"起点在边界左侧"的行**（真正的跨栏）。
+         *    不能在这一步之外乱切 —— 正文行内部常有双空格（宽度可到 20pt+），
+         *    按"空档宽度"去切会把一句话切成两段，译文中间那句就丢了
+         *    （真实故障，已用渲染截图确认）。
+         *
+         *    注意容差：正文段落的首行常有缩进（实测 x=166 与 x=188 两种），
+         *    所以"从边界开始"要允许最多一个缩进量（约 2.5 倍字号），
+         *    只允许 ±8pt 会漏掉所有缩进行，导致 "Accepted: ...In recent years," 这类拼接残留。 */
+        let cutAt = null;
+        if (bodyLeft != null) {
+          if (items[0].x0 < bodyLeft - 24) {
+            const tol = Math.max(8, sizeRef * 2.5);
+            for (let i = 1; i < items.length; i++) {
+              const nearBody = items[i].x0 >= bodyLeft - 8 && items[i].x0 <= bodyLeft + tol;
+              const leftOfBody = items[i - 1].x1 <= bodyLeft - 2;
+              if (nearBody && leftOfBody) { cutAt = i; break; }
+            }
+          }
+          if (cutAt == null) { out.push(ln); continue; }   // 边界左侧起点的行才处理，其余原样保留
+        } else {
+          /* ② 边界未知（页面没有明显跨栏证据）时的兜底：
+           *    要求整行几乎横跨全宽，且左块够窄（像栏而不是词间隙）。*/
+          if (spanW < contentW * 0.75) { out.push(ln); continue; }
           for (let i = 1; i < items.length; i++) {
-            const nearBody = items[i].x0 >= bodyLeft - 8 && items[i].x0 <= bodyLeft + tol;
-            const leftOfBody = items[i - 1].x1 <= bodyLeft - 2;
-            if (nearBody && leftOfBody) { cutAt = i; break; }
+            const gap = items[i].x0 - items[i - 1].x1;
+            const startJump = items[i].x0 - items[i - 1].x0;
+            if (gap < gapMin && startJump < jumpMin) continue;
+            const leftW = items[i - 1].x1 - items[0].x0;
+            if (leftW < Math.max(20, contentW * 0.06) || leftW >= contentW * 0.5) continue;
+            cutAt = i;
+            break;
           }
         }
-        if (cutAt == null) { out.push(ln); continue; }   // 边界左侧起点的行才处理，其余原样保留
-      } else {
-        /* ② 边界未知（页面没有明显跨栏证据）时的兜底：
-         *    要求整行几乎横跨全宽，且左块够窄（像栏而不是词间隙）。*/
-        if (spanW < contentW * 0.75) { out.push(ln); continue; }
-        for (let i = 1; i < items.length; i++) {
-          const gap = items[i].x0 - items[i - 1].x1;
-          const startJump = items[i].x0 - items[i - 1].x0;
-          if (gap < gapMin && startJump < jumpMin) continue;
-          const leftW = items[i - 1].x1 - items[0].x0;
-          if (leftW < Math.max(20, contentW * 0.06) || leftW >= contentW * 0.5) continue;
-          cutAt = i;
-          break;
-        }
-      }
 
-      if (cutAt == null) { out.push(ln); continue; }
-      out.push(finishLine(items.slice(0, cutAt), ln.size));
-      out.push(finishLine(items.slice(cutAt), ln.size));
+        if (cutAt == null) { out.push(ln); continue; }
+        out.push(finishLine(items.slice(0, cutAt), ln.size));
+        out.push(finishLine(items.slice(cutAt), ln.size));
+        cuts++;
+      }
+      /* 拆完可能顺序乱，重新按 y 排（同行按 x 排）*/
+      out.sort((a, b) => (a.y0 - b.y0) || (a.x0 - b.x0));
+      return { out: out, cuts: cuts };
+    };
+
+    /* 逐个候选试；切开一半以上横向行就算成功（剩下的交给下游继续处理） */
+    const need = Math.max(3, Math.round(fusedCount * 0.5));
+    let bestRes = null;
+    for (const cand of cands) {
+      const r = cutAll(cand);
+      if (!bestRes || r.cuts > bestRes.cuts) bestRes = r;
+      if (r.cuts >= need) return r.out;
     }
-    /* 拆完可能顺序乱，重新按 y 排（同行按 x 排）*/
-    out.sort((a, b) => (a.y0 - b.y0) || (a.x0 - b.x0));
-    return out;
+    if (bestRes && bestRes.cuts > 0) return bestRes.out;
+    /* 一条边界都收不到 → 走"无边界"兜底（要求整行几乎全宽） */
+    const tail = cutAll(null);
+    return tail.cuts > 0 ? tail.out : lines;
   }
 
   /**
@@ -1629,13 +1762,16 @@
     opts = opts || {};
     const minCols = opts.minCols || 2;
     const minRows = opts.minRows || 2;
+    /* 表题（"TABLE 2 …"）不是表格行：它横跨整表、文字很长（实测 74 字符），
+     * 留着会把"单格最长字符数"这把尺子顶穿，导致整张表被判成正文。 */
+    lines = (lines || []).filter(l => !/^\s*(?:TABLE|Table|FIGURE|Figure|Fig\.?|\u8868)\s*\d/i.test(
+      (l.items || []).map(x => x.str).join('').trim()));
     if (lines.length < minRows) return null;
 
     // 每行按大空白切分成"列块"
     const rowsCells = [];
     for (const line of lines) {
       const gaps = lineGaps(line.items, Math.max(6, (line.size || 10) * 0.9));
-      if (!gaps.length) return null;
       const cells = [];
       let start = 0;
       for (const g of gaps) {
@@ -1643,13 +1779,61 @@
         start = g.index;
       }
       cells.push(line.items.slice(start));
-      if (cells.length < minCols) return null;
+      /* 单格且很长 → 表注/脚注（实测 "MR, Mendelian randomization; IVW, Inverse
+       * variance weighted." 60 字符），不是表格行，留着会把"单格最长"顶穿。 */
+      if (cells.length === 1 && cells[0].map(x => x.str).join('').trim().length > 45) continue;
+      /* 单格行：可能是折行的续行（表格格子文字太长会折成两行），
+       * 也可能是普通正文行。这里先留着，交给下面的"合并续行"判断；
+       * 但单格行占多数就说明这不是表格。 */
       rowsCells.push(cells);
+    }
+    const singleCells = rowsCells.filter(c => c.length < minCols).length;
+    if (singleCells > Math.ceil(rowsCells.length * 0.45)) return null;
+
+    /* 还原"被折行拆开的记录"（关键）：表格里某一格文字太长时会折成两行，
+     * pdf.js 就把它拆成两条 line —— 第二条只有一个格子（实测 "…（18:0_0:0） levels"），
+     * 甚至第二行带着 3 个数字格。旧代码因此按"每行列数必须 ≥2 且稳定"直接放弃，
+     * 于是整张表被当成正文，输出成一堆散落的数字行（真实故障：TABLE 2）。
+     *
+     * 判据：所有"记录起始行"都以表格最左侧那一列开头（实测 x≈56.8），
+     * 首格左边缘贴着这个位置的算新记录，其余算上一条记录的续行，
+     * 续行的格子按"中心最近"并回对应列。只有当多数行都从最左侧开头时才启用，
+     * 避免把"首列留空的表格"误并成一行。 */
+    const left0raw = rowsCells.filter(c => c.length >= minCols).map(c => c[0][0].x0);
+    const votesLeft = {};
+    for (const x of left0raw) { const k = Math.round(x / 2) * 2; votesLeft[k] = (votesLeft[k] || 0) + 1; }
+    let left0 = null, left0n = 0;
+    for (const k of Object.keys(votesLeft)) { if (votesLeft[k] > left0n) { left0n = votesLeft[k]; left0 = Number(k); } }
+    const startish = left0 == null ? 0 : rowsCells.filter(c => Math.abs(c[0][0].x0 - left0) <= 6).length;
+    let rows = rowsCells;
+    if (left0 != null && startish >= Math.max(2, Math.ceil(rowsCells.length * 0.4)) && startish < rowsCells.length) {
+      const merged = [];
+      for (const cells of rowsCells) {
+        const isStart = Math.abs(cells[0][0].x0 - left0) <= 6;
+        if (isStart || !merged.length) { merged.push(cells.map(c => c.slice())); continue; }
+        const prev = merged[merged.length - 1];
+        for (const c of cells) {
+          const cmid = (c[0].x0 + c[c.length - 1].x1) / 2;
+          let bestI = -1, bestD = Infinity;
+          for (let i = 0; i < prev.length; i++) {
+            const pc = prev[i];
+            const pmid = (pc[0].x0 + pc[pc.length - 1].x1) / 2;
+            const d = Math.abs(pmid - cmid);
+            if (d < bestD) { bestD = d; bestI = i; }
+          }
+          if (bestI >= 0 && bestD <= 60) prev[bestI] = prev[bestI].concat(c);
+          else prev.push(c.slice());
+        }
+      }
+      rows = merged;
     }
 
     // 表格特征：大多数行都是多列，且每格文字较短（正文的"大空白"不是这样）
-    const multiCount = rowsCells.filter(c => c.length >= minCols).length;
-    if (multiCount < Math.ceil(rowsCells.length * 0.75)) return null;
+    const multiCount = rows.filter(c => c.length >= minCols).length;
+    if (multiCount < Math.ceil(rows.length * 0.75)) return null;
+    /* 统计用**合并前**的片段：折行后的单元格拼起来必然偏长
+     * （实测 "GCST90277269 Phosphatidylethanolamine (18:0_0:0) levels" ≈ 58 字符），
+     * 若按合并后的长度去卡"单格最长"，正常表格会被判成正文。 */
     let totalCells = 0, longCells = 0, sentenceCells = 0, maxCellLen = 0;
     for (const cells of rowsCells) {
       for (const c of cells) {
@@ -1675,7 +1859,7 @@
     if (opts.strictProse !== false) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
       if (maxCellLen > (opts.maxCellChars || 56)) return null;
-      if (rowsCells.length > (opts.maxTableRows || 80)) return null;
+      if (rows.length > (opts.maxTableRows || 80)) return null;
     }
 
     /* 找列分界（关键）：表格里的数字/短词大多是**居中**排的，
@@ -1684,7 +1868,7 @@
      * 稳定的量是"列与列之间的空档"：同一处分界在每行都出现在同一 x 附近。
      * 所以先按"空档中点"聚类求分界，再由分界切列。 */
     const bis = [];
-    for (const cells of rowsCells) {
+    for (const cells of rows) {
       for (let k = 1; k < cells.length; k++) {
         const right = cells[k - 1][cells[k - 1].length - 1].x1;
         const left = cells[k][0].x0;
@@ -1701,26 +1885,26 @@
       } else bounds.push({ mean: x, vals: [x] });
     }
     /* 只保留"多数行都在这里分界"的边界，避免个别长格子造出假列 */
-    const minSupport = Math.max(2, Math.round(rowsCells.length * 0.25));
+    const minSupport = Math.max(2, Math.round(rows.length * 0.25));
     const walls = bounds.filter(b => b.vals.length >= minSupport).map(b => b.mean);
     walls.sort((a, b) => a - b);
     const colCount = walls.length + 1;
     if (walls.length < minCols - 1) return null;
     // 列数必须 ≥ 每行平均列块数
-    const avgCells = rowsCells.reduce((a, c) => a + c.length, 0) / rowsCells.length;
+    const avgCells = rows.reduce((a, c) => a + c.length, 0) / rows.length;
     if (avgCells < minCols) return null;
 
     // 真实表格的每行列块数应当稳定；正文行被大空白切开时列数会剧烈变化
-    const counts = rowsCells.map(c => c.length);
+    const counts = rows.map(c => c.length);
     const cMin = Math.min(...counts), cMax = Math.max(...counts);
     if (cMax - cMin > 2) return null;
     const multiRows = counts.filter(c => c >= minCols).length;
-    if (multiRows < Math.max(minRows, Math.ceil(rowsCells.length * 0.75))) return null;
+    if (multiRows < Math.max(minRows, Math.ceil(rows.length * 0.75))) return null;
 
     // 按"格子中心落在哪个列区间"分配单元格
     const grid = [];
     let avgAligned = 0;
-    for (const cells of rowsCells) {
+    for (const cells of rows) {
       const row = new Array(colCount).fill(null);
       let aligned = 0;
       for (const c of cells) {
@@ -1736,7 +1920,7 @@
       avgAligned += aligned / cells.length;
       grid.push(row.map(c => c ? { items: c } : null));
     }
-    avgAligned /= rowsCells.length;
+    avgAligned /= rows.length;
     if (avgAligned < 0.8) return null;
     // 网格不应大面积空缺（否则是把正文误判为表格）
     let empty = 0;
@@ -1744,7 +1928,7 @@
     const fillRatio = 1 - empty / (grid.length * colCount);
     if (fillRatio < 0.55) return null;
 
-    return { colCount, grid, rowCount: rowsCells.length, quality: avgAligned, fillRatio, walls };
+    return { colCount, grid, rowCount: rows.length, quality: avgAligned, fillRatio, walls };
   }
 
   /* ---------------------------------------------------------------- 分栏阅读顺序
@@ -1853,7 +2037,16 @@
       .filter(l => l.x1 > l.x + 1)
       .sort(byTop);
     if (arr.length < 8) return null;
-    const gutter = findGutterByCoverage(arr, contentW);
+    let gutter = findGutterByCoverage(arr, contentW);
+    if (!gutter) {
+      /* 行级走廊找不到时退一步用**片段级**走廊（pageColumnGutter）。
+       * 期刊版式的栏间距常只有 13~14pt，而且大量行被 groupLines 并成整页宽的
+       * 融合行，"短行"样本太少，行级统计会失效；片段级统计稳定得多。
+       * 这条兜底让"上部双栏正文 + 下部通栏表格"的整页能一次分带完成，
+       * 表格也就不会在后续步骤里被拆成一格一格的碎片。 */
+      const mid = pageColumnGutter(arr.map(e => e.ref), contentW);
+      if (mid != null) gutter = [mid - 1, mid + 1];
+    }
     if (!gutter) return null;
     const g0 = gutter[0], g1 = gutter[1];
 
@@ -1898,9 +2091,21 @@
       const band = { kind: 'cols', left: cols.left, right: cols.right };
       if (band.left.length && band.right.length) bands.push(band);
       else {
-        /* 只有一侧内容 → 这一带退回普通行带（保持原顺序，避免丢内容） */
+        /* 只有一侧内容 → 这一带退回普通行带（保持原顺序，避免丢内容）。
+         * 若它紧跟在一条通栏带之后（垂直间距 < 3 行高），就直接并进那条带，
+         * 不要另起一带：表格里"只剩半截的行"就是这种形态，单独成带会把一张表
+         * 拆成十几段（真实故障：TABLE 2 变成 17 段碎片）。 */
         const all = band.left.concat(band.right).sort(byTop);
-        if (all.length) bands.push({ kind: 'span', lines: all });
+        const last = cur && cur.lines.length ? cur.lines[cur.lines.length - 1] : null;
+        const top = all.length ? all[all.length - 1] : null;
+        const gap = (last && top && last.y != null && top.y != null) ? Math.abs(last.y - top.y) : Infinity;
+        const size = (top && top.size) || (last && last.size) || 10;
+        if (cur && gap <= size * 3.2) {
+          for (const l of all) cur.lines.push(l);
+        } else {
+          if (cur) flushSpan();
+          if (all.length) cur = { kind: 'span', lines: all };
+        }
       }
       cols = null;
     };
@@ -1909,11 +2114,38 @@
       cur = null;
     };
 
+    /* 表格区的 y 范围：一张表里"只剩半截的行"（折行单元格、分组表头第二行）
+     * 横向不跨走廊、单元格也不足 3 个，按几何会被判成左/右栏行，把一张表
+     * 拆成十几段（真实故障：Frontiers TABLE 2 变成 17 段碎片）。
+     * 所以先用"多格行"的 y 范围圈出表格区，区间内的行一律当通栏行。
+     * 上下各放 15pt，把紧贴表格的表题/表注一起圈进来。 */
+    const tableYs = [];
+    for (const e of arr2) if (countCells(e.ref, 20) >= 3 && e.y != null) tableYs.push(e.y);
+    let tLo = null, tHi = null;
+    if (tableYs.length >= 4) {
+      tLo = Math.min.apply(null, tableYs) - 15;
+      tHi = Math.max.apply(null, tableYs) + 15;
+    }
+
+    let prevTable = false;
+    let prevY = null;
     for (const l of arr2) {
       const spans = (l.x < g0 - 1) && (l.x1 > g1 + 1);
       const left = (l.x1 <= g0 + 1);
       const right = (l.x >= g1 - 1);
-      if (spans || (!left && !right)) {
+      /* 表格行（被 ≥20pt 空档分成 ≥3 格）当成"通栏"处理，不要按左右栏归属：
+       * 表格的单元格本来就分布在栏缝两侧，按左右分会把一张表拆成两大段文字
+       * （真实故障：Frontiers 论文第 6 页 TABLE 2 变成两栏文字）。
+       *
+       * 表格里"折行的单元格"（如分组表头的第二行 "horizontal pleiotropy"、
+       * 只剩半截的行）往往只占栏缝某一侧、单元格也不足 3 个，按几何会被判成
+       * 左栏或右栏行，从而把一张表打断成十几段。所以只要上一行还是表格行、
+       * 这一行紧跟着（垂直间距 < 3 行高）且横向落在表格范围内，就继续算表格行。 */
+      const cellCount = countCells(l.ref, 20);
+      const inZone = (tLo != null && l.y != null && l.y >= tLo && l.y <= tHi);
+      const tableRow = cellCount >= 3 || inZone;
+      prevTable = tableRow;
+      if (spans || tableRow || (!left && !right)) {
         /* 通栏行（或横跨走廊的行）：自己成一带，并作为分界 */
         flushCols();
         if (!cur) cur = { kind: 'span', lines: [] };
@@ -1962,7 +2194,7 @@
     EPS, width, height, centerX, centerY, unionBox, overlap1d, crossingCount,
     groupLines, lineMaxGap, lineGaps, findVerticalGutters, findColumnCorridor, splitMarginalColumn, splitMarginalByWidth, splitWideGapLines, percentile,
     findGutterByCoverage, columnBands, orderByColumns,
-    analyzePage, analyzeLines, mkLineRegion, robustSpan, regionize, orderRegionsByFlow,
+    analyzePage, analyzeLines, mkLineRegion, robustSpan, pageBodyLeft, pageColumnStart, pageColumnGutter, regionize, orderRegionsByFlow,
     detectTable
   };
 });
@@ -3245,6 +3477,20 @@
         const segs = segmentTableAndText(region.lines);
         for (const seg of segs) {
           if (seg.kind === 'table') {
+            /* 表题（"TABLE 2 …"/"Figure 3 …"）被 detectTable 内部剔掉了，
+             * 但它本身是正文的一部分：单独还原成一段放在表格前面，
+             * 否则 Word 里表格上方会少一行表题。 */
+            const caps = (seg.lines || []).filter(function (l) {
+              const txt = (l.items || []).map(function (x) { return x.str; }).join('').trim();
+              return /^(?:TABLE|Table|FIGURE|Figure|Fig\.?|\u8868)\s*\d/i.test(txt);
+            });
+            for (const cl of caps) {
+              const cp = linesToParagraphs([cl]);
+              for (const para of cp) {
+                const cb = paragraphToIR(para, bodySize, region);
+                if (cb) regionBlocks.push(cb);
+              }
+            }
             const block = tableToIR(seg.table, bodySize);
             if (block) regionBlocks.push(block);
             continue;
@@ -3710,7 +3956,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.11 | sha256:3d1672be485fbbf4 | 2026-12-06 -->
+<!-- build: v2.8.12 | sha256:cf402c3f79f20aae | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -3948,11 +4194,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       });
     }
 
-    function paraOf(b, defSize) {
+    function paraOf(b, defSize, tight) {
       const o = {
         children: runsOf(b, defSize),
         alignment: ALIGN[(b.align || '').toLowerCase()],
-        spacing: { line: 276, before: 0, after: 60 },
+        /* 表格单元格用紧凑行距：默认 1.15 倍行距 + 3pt 段后会让 40 行的表格
+         * 撑出一页还多，Word 里就出现"第 7 页只余 6 行 + 大片空白"。
+         * 表格内改成单倍行距、段后 0，行高接近原 PDF。 */
+        spacing: tight ? { line: 240, before: 0, after: 0 } : { line: 276, before: 0, after: 60 },
         indent: b.indent ? { firstLine: Math.round(b.indent * TWIP_PER_PT) } : undefined
       };
       if (b.type === 'heading') {
@@ -3983,7 +4232,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           }));
           continue;
         }
-        children.push(paraOf(cb, cell.size || bodySize));
+        /* 表格内字号封顶 9pt：PDF 表格通常比正文小一号，按正文 10~11pt 排
+         * 会让表头折行（"Id.exp/osure"、"Egger_interc/ept"），行高也偏大。 */
+        const cellSize = Math.min(cb.size || cell.size || bodySize, 9);
+        const cc = Object.assign({}, cb, {
+          size: cellSize,
+          runs: (cb.runs || []).map(function (r) {
+            return Object.assign({}, r, { size: Math.min(r.size || cellSize, 9) });
+          })
+        });
+        children.push(paraOf(cc, cellSize, true));
       }
       if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '' })] }));
       const o = {
@@ -3991,7 +4249,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         columnSpan: cell.colspan > 1 ? cell.colspan : undefined,
         rowSpan: cell.rowspan > 1 ? cell.rowspan : undefined,
         verticalAlign: VerticalAlign.CENTER,
-        margins: { top: 40, bottom: 40, left: 80, right: 80 },
+        margins: { top: 20, bottom: 20, left: 70, right: 70 },
         shading: (cell.header) ? { type: ShadingType.CLEAR, fill: 'F2F2F2' } : undefined
       };
       return new TableCell(o);
@@ -4194,7 +4452,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         }));
         cur().push(new Table({
           rows,
-          width: { size: 100, type: WidthType.PERCENTAGE },
+          width: { size: widths.reduce(function (a, b2) { return a + b2; }, 0), type: WidthType.DXA },
           columnWidths: widths,
           borders: {
             top: { style: BorderStyle.SINGLE, size: 4, color: '888888' },
@@ -6649,7 +6907,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.11';
+  const VERSION = '2.8.12';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',

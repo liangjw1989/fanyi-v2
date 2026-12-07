@@ -68,11 +68,14 @@
       });
     }
 
-    function paraOf(b, defSize) {
+    function paraOf(b, defSize, tight) {
       const o = {
         children: runsOf(b, defSize),
         alignment: ALIGN[(b.align || '').toLowerCase()],
-        spacing: { line: 276, before: 0, after: 60 },
+        /* 表格单元格用紧凑行距：默认 1.15 倍行距 + 3pt 段后会让 40 行的表格
+         * 撑出一页还多，Word 里就出现"第 7 页只余 6 行 + 大片空白"。
+         * 表格内改成单倍行距、段后 0，行高接近原 PDF。 */
+        spacing: tight ? { line: 240, before: 0, after: 0 } : { line: 276, before: 0, after: 60 },
         indent: b.indent ? { firstLine: Math.round(b.indent * TWIP_PER_PT) } : undefined
       };
       if (b.type === 'heading') {
@@ -103,7 +106,16 @@
           }));
           continue;
         }
-        children.push(paraOf(cb, cell.size || bodySize));
+        /* 表格内字号封顶 9pt：PDF 表格通常比正文小一号，按正文 10~11pt 排
+         * 会让表头折行（"Id.exp/osure"、"Egger_interc/ept"），行高也偏大。 */
+        const cellSize = Math.min(cb.size || cell.size || bodySize, 9);
+        const cc = Object.assign({}, cb, {
+          size: cellSize,
+          runs: (cb.runs || []).map(function (r) {
+            return Object.assign({}, r, { size: Math.min(r.size || cellSize, 9) });
+          })
+        });
+        children.push(paraOf(cc, cellSize, true));
       }
       if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '' })] }));
       const o = {
@@ -111,7 +123,7 @@
         columnSpan: cell.colspan > 1 ? cell.colspan : undefined,
         rowSpan: cell.rowspan > 1 ? cell.rowspan : undefined,
         verticalAlign: VerticalAlign.CENTER,
-        margins: { top: 40, bottom: 40, left: 80, right: 80 },
+        margins: { top: 20, bottom: 20, left: 70, right: 70 },
         shading: (cell.header) ? { type: ShadingType.CLEAR, fill: 'F2F2F2' } : undefined
       };
       return new TableCell(o);
@@ -314,7 +326,7 @@
         }));
         cur().push(new Table({
           rows,
-          width: { size: 100, type: WidthType.PERCENTAGE },
+          width: { size: widths.reduce(function (a, b2) { return a + b2; }, 0), type: WidthType.DXA },
           columnWidths: widths,
           borders: {
             top: { style: BorderStyle.SINGLE, size: 4, color: '888888' },

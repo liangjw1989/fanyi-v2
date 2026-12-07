@@ -683,6 +683,20 @@
         const segs = segmentTableAndText(region.lines);
         for (const seg of segs) {
           if (seg.kind === 'table') {
+            /* 表题（"TABLE 2 …"/"Figure 3 …"）被 detectTable 内部剔掉了，
+             * 但它本身是正文的一部分：单独还原成一段放在表格前面，
+             * 否则 Word 里表格上方会少一行表题。 */
+            const caps = (seg.lines || []).filter(function (l) {
+              const txt = (l.items || []).map(function (x) { return x.str; }).join('').trim();
+              return /^(?:TABLE|Table|FIGURE|Figure|Fig\.?|\u8868)\s*\d/i.test(txt);
+            });
+            for (const cl of caps) {
+              const cp = linesToParagraphs([cl]);
+              for (const para of cp) {
+                const cb = paragraphToIR(para, bodySize, region);
+                if (cb) regionBlocks.push(cb);
+              }
+            }
             const block = tableToIR(seg.table, bodySize);
             if (block) regionBlocks.push(block);
             continue;
