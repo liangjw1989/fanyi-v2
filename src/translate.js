@@ -199,7 +199,12 @@
     const out = String(text)
       .replace(/\u27e6\s*([PT])(\d+)\s*\u27e7/g, function (m, kind, d) { hits++; return pick(d); })
       .replace(/##\s*([PT])(\d+)\s*##/g, function (m, kind, d) { hits++; return pick(d); })
-      .replace(/\u27e6|\u27e7/g, '');
+      .replace(/\u27e6|\u27e7/g, '')
+      /* 引擎偶尔只回半截标记（"##"），句子末尾就挂个 "PL##"。
+       * 正常正文里不会出现连续两个 #，这里一并清掉再收拾标点前的空格。 */
+      .replace(/\s*#{1,}\s*/g, ' ')
+      .replace(/\s+([，。；、！？：])/g, '$1')
+      .trim();
     return { text: out, hits: hits };
   }
 

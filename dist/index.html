@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.13
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.14
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3978,7 +3978,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.13 | sha256:c64436cd17f9e210 | 2026-12-07 -->
+<!-- build: v2.8.14 | sha256:0ce0f1e4162b2183 | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -6476,7 +6476,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     const out = String(text)
       .replace(/\u27e6\s*([PT])(\d+)\s*\u27e7/g, function (m, kind, d) { hits++; return pick(d); })
       .replace(/##\s*([PT])(\d+)\s*##/g, function (m, kind, d) { hits++; return pick(d); })
-      .replace(/\u27e6|\u27e7/g, '');
+      .replace(/\u27e6|\u27e7/g, '')
+      /* 引擎偶尔只回半截标记（"##"），句子末尾就挂个 "PL##"。
+       * 正常正文里不会出现连续两个 #，这里一并清掉再收拾标点前的空格。 */
+      .replace(/\s*#{1,}\s*/g, ' ')
+      .replace(/\s+([，。；、！？：])/g, '$1')
+      .trim();
     return { text: out, hits: hits };
   }
 
@@ -6939,7 +6944,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.13';
+  const VERSION = '2.8.14';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',
