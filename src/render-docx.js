@@ -320,7 +320,17 @@
           if (len > weights[i]) weights[i] = len;
         }));
         const tot = weights.reduce((a, b2) => a + b2, 0) || 1;
-        const widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
+        /* 有 PDF 几何列宽就用它（翻译前后列宽不变，最贴近原版式）；
+         * 没有时才退回"按最长单元格文字"分配。 */
+        let widths;
+        if (b.colWidths && b.colWidths.length === maxCols) {
+          const t2 = b.colWidths.reduce(function (a, b2) { return a + (b2 > 0 ? b2 : 0); }, 0);
+          widths = b.colWidths.map(function (w) {
+            return Math.max(500, Math.round(contentW * (w > 0 ? w : 1) / (t2 || 1) * TWIP_PER_PT));
+          });
+        } else {
+          widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
+        }
         const rows = (b.rows || []).map(row => new TableRow({
           children: row.map(c => cellOf(c || { text: '' }, widths))
         }));

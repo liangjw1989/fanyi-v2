@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.12
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.8.13
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3608,10 +3608,32 @@
         align: numeric ? 'center' : null
       };
     }));
+    /* 列宽按 PDF 的**几何**算，交给 Word 用绝对列宽：
+     * 若按"单元格文字长度"分配，译文一变长变短列宽就跟着变 ——
+     * 实测同一张表在未翻译时排得好，翻译后 "MR method" 列被挤成
+     * "Weighte/d median" 三行。t.walls 是 detectTable 求出的列分界。 */
+    let colWidths = null;
+    let gx0 = Infinity, gx1 = -Infinity;
+    for (const row of t.grid) {
+      for (const cell of row) {
+        if (!cell || !cell.items) continue;
+        for (const it of cell.items) {
+          if (it.x0 < gx0) gx0 = it.x0;
+          if (it.x1 > gx1) gx1 = it.x1;
+        }
+      }
+    }
+    const walls = (t.walls || []).filter(function (w) { return w > gx0 + 2 && w < gx1 - 2; }).sort(function (a, b) { return a - b; });
+    const colCount = (rows[0] || []).length;
+    if (gx1 > gx0 && walls.length + 1 === colCount) {
+      const edges = [gx0].concat(walls, [gx1]);
+      colWidths = [];
+      for (let k = 1; k < edges.length; k++) colWidths.push(Math.round((edges[k] - edges[k - 1]) * 10) / 10);
+    }
     return {
       id: core.uid('t'), type: 'table', rows: rows,
       headerRows: 1,
-      source: 'pdf', columnCount: t.colCount
+      source: 'pdf', columnCount: t.colCount, colWidths: colWidths
     };
   }
 
@@ -3956,7 +3978,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.8.12 | sha256:cf402c3f79f20aae | 2026-12-07 -->
+<!-- build: v2.8.13 | sha256:c64436cd17f9e210 | 2026-12-07 -->
 </body></html>`;
   }
 
@@ -4446,7 +4468,17 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           if (len > weights[i]) weights[i] = len;
         }));
         const tot = weights.reduce((a, b2) => a + b2, 0) || 1;
-        const widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
+        /* 有 PDF 几何列宽就用它（翻译前后列宽不变，最贴近原版式）；
+         * 没有时才退回"按最长单元格文字"分配。 */
+        let widths;
+        if (b.colWidths && b.colWidths.length === maxCols) {
+          const t2 = b.colWidths.reduce(function (a, b2) { return a + (b2 > 0 ? b2 : 0); }, 0);
+          widths = b.colWidths.map(function (w) {
+            return Math.max(500, Math.round(contentW * (w > 0 ? w : 1) / (t2 || 1) * TWIP_PER_PT));
+          });
+        } else {
+          widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
+        }
         const rows = (b.rows || []).map(row => new TableRow({
           children: row.map(c => cellOf(c || { text: '' }, widths))
         }));
@@ -6907,7 +6939,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.8.12';
+  const VERSION = '2.8.13';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   const OUT_FMT = {
     'pdf-inplace': 'PDF 原位替换（原版式·译文可选中可搜索）',

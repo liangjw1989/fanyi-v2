@@ -814,10 +814,32 @@
         align: numeric ? 'center' : null
       };
     }));
+    /* 列宽按 PDF 的**几何**算，交给 Word 用绝对列宽：
+     * 若按"单元格文字长度"分配，译文一变长变短列宽就跟着变 ——
+     * 实测同一张表在未翻译时排得好，翻译后 "MR method" 列被挤成
+     * "Weighte/d median" 三行。t.walls 是 detectTable 求出的列分界。 */
+    let colWidths = null;
+    let gx0 = Infinity, gx1 = -Infinity;
+    for (const row of t.grid) {
+      for (const cell of row) {
+        if (!cell || !cell.items) continue;
+        for (const it of cell.items) {
+          if (it.x0 < gx0) gx0 = it.x0;
+          if (it.x1 > gx1) gx1 = it.x1;
+        }
+      }
+    }
+    const walls = (t.walls || []).filter(function (w) { return w > gx0 + 2 && w < gx1 - 2; }).sort(function (a, b) { return a - b; });
+    const colCount = (rows[0] || []).length;
+    if (gx1 > gx0 && walls.length + 1 === colCount) {
+      const edges = [gx0].concat(walls, [gx1]);
+      colWidths = [];
+      for (let k = 1; k < edges.length; k++) colWidths.push(Math.round((edges[k] - edges[k - 1]) * 10) / 10);
+    }
     return {
       id: core.uid('t'), type: 'table', rows: rows,
       headerRows: 1,
-      source: 'pdf', columnCount: t.colCount
+      source: 'pdf', columnCount: t.colCount, colWidths: colWidths
     };
   }
 
