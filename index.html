@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.3
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.4
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -163,6 +163,16 @@
     #completedList { counter-reset: completedCounter; }
     #completedList .file-item { counter-increment: completedCounter; }
     #completedList .file-item::before { content: counter(completedCounter); background:var(--gradient-1); color:white; border-radius:50%; width:22px; height:22px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold; flex-shrink:0; }
+    /* ==================== 微信内置浏览器提示条 ==================== */
+    .wx-banner { border-left:4px solid #f59e0b; background:linear-gradient(135deg,#fffbeb,#fef3c7); }
+    .wx-banner[hidden] { display:none; }
+    .wx-banner-title { font-weight:700; color:#92400e; font-size:0.95rem; margin-bottom:0.35rem; }
+    .wx-banner-title::before { content:'⚠️ '; }
+    .wx-banner-text { font-size:0.82rem; color:#78350f; line-height:1.7; }
+    .wx-banner-text b { color:#b45309; }
+    .wx-banner-row { display:flex; gap:0.5rem; margin-top:0.6rem; flex-wrap:wrap; }
+    .wx-banner-row .input { flex:1 1 12rem; min-width:0; font-size:0.78rem; }
+
     /* ==================== 视图切换（翻译 / 转换 / 历史 / 我的 / 后台） ==================== */
     .view { display:none; }
     .view.active { display:block; animation:fadeUp 0.25s ease-out; }
@@ -253,6 +263,21 @@
         <div class="qr-code-wrapper"><div class="qr-code-inner" id="qrContainer"></div></div>
         <span class="qr-text">扫码打开</span>
       </div>
+    </div>
+  </div>
+
+  <!-- 微信内置浏览器：选文件只会弹「拍摄 / 相册」，选不到手机里的 PDF/Word。
+       这是微信 WebView 的限制（不是我们的 bug），只能引导用户换到系统浏览器打开。 -->
+  <div class="card wx-banner" id="wxBanner" hidden>
+    <div class="wx-banner-title">微信里选不了手机上的文档</div>
+    <div class="wx-banner-text">
+      微信内置浏览器只允许拍照或选相册，看不到「文件」。请点右上角
+      <b>···</b> → <b>在浏览器中打开</b>；
+      或者复制下面的地址，粘到手机浏览器（如 Chrome / Safari / 夸克）里打开。
+    </div>
+    <div class="wx-banner-row">
+      <input class="input" id="wxUrl" readonly>
+      <button class="btn" id="wxCopyBtn" type="button">复制地址</button>
     </div>
   </div>
 
@@ -417,7 +442,8 @@
           <option value="txt">纯文本（.txt）</option>
           <option value="md">Markdown（.md）</option>
           <option value="html">HTML 网页（.html）</option>
-          <option value="pdfimg">图片型 PDF（.pdf）</option>
+          <option value="pdfprint">PDF（打印生成 · 文字可选中 · 任意格式）</option>
+          <option value="pdfimg">PDF（图片版 · 版式 100% 不变 · 仅 PDF/图片）</option>
         </select>
         <button class="btn btn-primary btn-sm" id="doConvertBtn"><i class="fas fa-play"></i> 开始转换</button>
         <span class="muted" id="convertHint"></span>
@@ -425,8 +451,11 @@
 
       <div class="fmt-note">
         <b>说明：</b>转换只重排格式、不改文字，<b>不消耗翻译额度</b>。
-        PDF → Word 得到的是「按原版式重建的可编辑文档」（分栏、表格、页眉页脚都会尽量保留）；
-        图片型 PDF 会把每一页转成图片再拼成 PDF，优点是版式 100% 不变，缺点是不可选中文字。
+        PDF → Word 得到的是「按原版式重建的可编辑文档」（分栏、表格、页眉页脚都会尽量保留）。
+        <br>
+        <b>两种 PDF 的区别：</b>
+        <b style="color:#0f766e;">① PDF（打印生成）</b> —— 任意格式都能用，文字可选中、可搜索，靠浏览器打印引擎生成，弹出打印窗口后目标选「另存为 PDF」；
+        <b style="color:#b45309;">② PDF（图片版）</b> —— 只能用于 PDF 和图片，每一页直接变成图片，版式 100% 不变，但文字不可选中。
       </div>
 
       <div id="convertList" style="margin-top:0.9rem;"></div>
@@ -4107,7 +4136,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.3 | sha256:f077f40e9455c65f | 2026-12-09 -->
+<!-- build: v2.9.4 | sha256:38ef9bf9d3a2db46 | 2026-12-09 -->
 </body></html>`;
   }
 
@@ -7073,7 +7102,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.3';
+  const VERSION = '2.9.4';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
@@ -7213,12 +7242,22 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     const a = document.createElement('a');
     a.href = typeof blobOrUrl === 'string' ? blobOrUrl : URL.createObjectURL(blobOrUrl);
     a.download = filename;
+    a.rel = 'noopener';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     if (typeof blobOrUrl !== 'string') setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
+
+  /* 手机浏览器常在多任务/内存不足时杀掉大文件下载，也可能干脆忽略 a[download]。
+   * 先试标准下载，几秒后如果页面还停着（没触发卸载）就提示用户点「保留文件」。 */
+  function downloadMobileSafe(blob, filename) {
+    download(blob, filename);
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    if (!isMobile) return;
+    showToast('已开始下载 ' + filename + '；若没出现文件，请在通知栏/下载列表里找，或长按下载按钮选「保留」');
+  }
   function openHtmlInNewTab(html, title, autoPrint) {
     const w = window.open('', '_blank');
-    if (!w) { showToast('浏览器阻止了新窗口，请允许弹窗', true); return; }
+    if (!w) { showToast('浏览器阻止了新窗口，请允许弹窗后重试', true); return false; }
     w.document.open(); w.document.write(html); w.document.close();
     w.document.title = title || '灵译输出';
     /* 选择"PDF"时直接把打印对话框弹出来：一步就能「另存为 PDF」，
@@ -7228,6 +7267,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       if (w.document.readyState === 'complete') setTimeout(go, 400);
       else w.addEventListener('load', () => setTimeout(go, 400));
     }
+    return true;
   }
 
   /* ==================== 上传与列表 ==================== */
@@ -8618,8 +8658,27 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       convertFiles.push({ id: Date.now() + Math.random(), file: f, name: f.name, ext: ext, status: 'pending', message: '' });
     }
     convertInput.value = '';
+    autoPickConvertTarget();
     renderConvertList();
   });
+
+  /* 自动选一个「不会错的」目标格式 —— 手机上用户常常不知道图片只能转图片版 PDF，
+   * 结果默认停在 Word 上，一点就报「无法解析该文件」。这里直接帮他选好并说明原因。 */
+  function autoPickConvertTarget() {
+    const sel = $('convertTarget');
+    if (!sel || !convertFiles.length) return;
+    const exts = convertFiles.filter(c => c.status === 'pending').map(c => c.ext);
+    if (!exts.length) return;
+    const allImg = exts.every(e => ['png', 'jpg', 'jpeg'].indexOf(e) >= 0);
+    const hasWordish = exts.some(e => ['docx', 'txt', 'md', 'markdown', 'pdf'].indexOf(e) >= 0);
+    if (allImg && sel.value !== 'pdfimg') {
+      sel.value = 'pdfimg';
+      showToast('图片只能转成「PDF（图片版）」，已自动选好');
+    } else if (hasWordish && sel.value === 'pdfimg') {
+      sel.value = 'pdfprint';
+      showToast('当前文件不是 PDF/图片，已改选「PDF（打印生成）」');
+    }
+  }
 
   function renderConvertList() {
     const box = $('convertList');
@@ -8746,13 +8805,37 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       else if (['png', 'jpg', 'jpeg'].indexOf(c.ext) >= 0) {
         c.message = '读取图片…'; renderConvertList();
         pages = [await imageToJpeg(c.file)];
-      } else throw new Error('只有 PDF 和图片能转成图片型 PDF');
+      } else throw new Error('「图片版 PDF」只支持 PDF 和图片；' + c.ext.toUpperCase() + ' 请改选「PDF（打印生成）」');
       c.message = '生成 PDF…'; renderConvertList();
       const outBytes = ov.buildImagePdf(pages, { title: base });
       c.blob = new Blob([outBytes], { type: 'application/pdf' });
       c.outName = base + '.pdf';
+    } else if (target === 'pdfprint') {
+      /* 浏览器里唯一能生成「文字可选中」PDF 的路径是打印引擎：
+       * 先把 IR 渲染成排版好的 HTML，再调起打印对话框，用户选「另存为 PDF」。 */
+      if (['png', 'jpg', 'jpeg'].indexOf(c.ext) >= 0) {
+        throw new Error('图片请选「PDF（图片版）」');
+      }
+      const irp = await extractForConvert(c);
+      if (!irp) throw new Error('无法解析该文件');
+      const optsp = { title: base, bodySize: irp.bodySize, fileName: base, toolbar: false, autoPrint: true };
+      c.message = '正在打开打印窗口…'; renderConvertList();
+      const opened = openHtmlInNewTab(rh.renderDocument(irp, optsp), base);
+      if (!opened) {
+        c.status = 'error';
+        c.message = '失败：浏览器拦截了弹窗。请允许本站弹窗，或改用「Word」格式';
+        renderConvertList();
+        showToast('浏览器拦截了打印窗口，请允许弹窗后重试', true);
+        return;
+      }
+      c.status = 'done';
+      c.message = '已打开打印窗口：目标打印机选「另存为 PDF」即可（文件名已预填 ' + base + '.pdf）';
+      addRecord({ name: c.name, outFmt: 'pdfprint', targetLang: '', engine: 'convert' }, base + '.pdf', 'convert');
+      renderConvertList();
+      showToast('请在打印窗口里选「另存为 PDF」');
+      return;
     } else if (['png', 'jpg', 'jpeg'].indexOf(c.ext) >= 0) {
-      throw new Error('图片请选「图片型 PDF」作为目标格式');
+      throw new Error('图片请选「PDF（图片版）」作为目标格式');
     } else {
       const ir = await extractForConvert(c);
       if (!ir) throw new Error('无法解析该文件');
@@ -8776,7 +8859,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     addRecord({ name: c.name, outFmt: target, targetLang: '', engine: 'convert' }, c.outName, 'convert');
     renderConvertList();
     showToast('转换完成：' + c.outName);
-    download(c.blob, c.outName);
+    downloadMobileSafe(c.blob, c.outName);
   }
 
   $('doConvertBtn').addEventListener('click', async () => {
@@ -8867,6 +8950,36 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (blk && box) box.appendChild(blk);
   }
 
+  /* ==================== 微信内置浏览器检测 ====================
+   * 微信 WebView 的 <input type=file> 只会弹「拍摄 / 从相册选择」，看不到「文件」，
+   * 所以手机里下载好的 PDF/Word 根本选不到。这是微信的限制，
+   * 唯一办法是引导用户点右上角「···」→「在浏览器中打开」。
+   */
+  function initWxBanner() {
+    const isWx = /MicroMessenger/i.test(navigator.userAgent);
+    const bar = $('wxBanner');
+    if (!isWx || !bar) return;
+    const url = $('wxUrl');
+    if (url) url.value = cleanAppUrl() || location.href;
+    bar.hidden = false;
+    const btn = $('wxCopyBtn');
+    if (btn) btn.addEventListener('click', async () => {
+      const t = (url && url.value) || location.href;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(t);
+        } else {
+          url.removeAttribute('readonly'); url.select(); document.execCommand('copy');
+          url.setAttribute('readonly', 'readonly');
+        }
+        btn.textContent = '已复制 ✓';
+        setTimeout(() => { btn.textContent = '复制地址'; }, 1800);
+      } catch (e) {
+        showToast('复制失败，请长按上面的地址手动复制', true);
+      }
+    });
+  }
+
   (async function boot() {
     moveAdvancedSettings();
     const users = ensureAdmin();
@@ -8880,6 +8993,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     afterAuthChange();
     initQr();
     initTools();
+    initWxBanner();
     renderFiles();
     renderCompleted();
     renderConvertList();
