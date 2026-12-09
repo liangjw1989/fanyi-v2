@@ -23,8 +23,44 @@
  *       翻译前会校验、翻译后会复核，异常直接报错让前端兜底，
  *       避免出现「符号丢失但看起来成功」的静默错误。
  */
-const axios = require('axios');
 const crypto = require('crypto');
+
+/* 用 Node 18 自带的 fetch 顶替 axios。
+ * 目的：云函数不再依赖 node_modules，可以直接「本地上传 zip」部署
+ * （zip 里只有 index.js + package.json，几 KB，上传秒完成）。
+ * 保留 axios 那套 { data } 的返回结构，下面的业务代码一行不用改。 */
+async function httpJson(url, opts) {
+    const o = opts || {};
+    const init = { method: o.method || 'GET', headers: Object.assign({}, o.headers || {}) };
+    if (o.data !== undefined) {
+        init.body = typeof o.data === 'string' ? o.data : JSON.stringify(o.data);
+        if (!init.headers['Content-Type']) init.headers['Content-Type'] = 'application/json';
+    }
+    if (o.timeout) init.signal = AbortSignal.timeout(o.timeout);
+    const res = await fetch(url, init);
+    const text = await res.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch (e) { /* 非 JSON 就原样返回字符串 */ }
+    if (res.status >= 400) {
+        const err = new Error('HTTP ' + res.status + (typeof data === 'string' ? '' : ' ' + JSON.stringify(data).slice(0, 200)));
+        err.data = data;
+        throw err;
+    }
+    return { status: res.status, data };
+}
+
+const axios = {
+    post: function (url, data, o) {
+        return httpJson(url, Object.assign({ method: 'POST', data: data }, o || {}));
+    },
+    get: function (url, o) {
+        const opt = o || {};
+        const pairs = opt.params ? Object.keys(opt.params).map(function (k) {
+            return encodeURIComponent(k) + '=' + encodeURIComponent(opt.params[k]);
+        }) : [];
+        return httpJson(url + (pairs.length ? '?' + pairs.join('&') : ''), { method: 'GET', timeout: opt.timeout });
+    }
+};
 
 /* ==================== 腾讯云机器翻译 ==================== */
 const HOST = 'tmt.tencentcloudapi.com';

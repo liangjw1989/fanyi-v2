@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.2
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.3
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -4107,7 +4107,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.2 | sha256:49d1b0771eddd956 | 2026-12-07 -->
+<!-- build: v2.9.3 | sha256:f077f40e9455c65f | 2026-12-09 -->
 </body></html>`;
   }
 
@@ -7073,7 +7073,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.2';
+  const VERSION = '2.9.3';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
@@ -8216,7 +8216,13 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         return true;
       }
       if (r.reason === 'bad' || r.reason === 'not_configured') { showToast(r.msg, true); return false; }
-      /* 云端还是旧版 / 连不上：退回本机默认密码，但要明确告知，别让人以为已经安全 */
+      /* 云端还是旧版 / 连不上时才允许本机兜底，
+       * 而且必须人工确认一次（见 docs/账号与后台.md「应急登录」），避免悄悄绕过云端。*/
+      if (!confirm('云函数暂时不可用（' + r.msg + '）。\n\n是否改用本机默认密码进入管理员后台？\n'
+        + '注意：本机密码只保护这台电脑的界面，安全级别低于云端鉴权。')) {
+        showToast('已取消登录', true);
+        return false;
+      }
       const localOk = u.pwdPlainInit
         ? (password === DEFAULT_ADMIN.password)
         : (u.pwd === await hashPwd(password));
@@ -8228,7 +8234,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       localStorage.setItem(LS_SESSION, username);
       state.currentUser = currentUser();
       afterAuthChange();
-      showToast('已用本机默认密码登录（' + r.msg + '）。建议把管理员密码迁到云函数，见 docs/账号与后台.md', true);
+      showToast('已用本机默认密码登录（' + r.msg + '）。这不是云端鉴权，见 docs/账号与后台.md', true);
       return true;
     }
 
@@ -8564,6 +8570,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         const name = btn.dataset.user;
         const us = loadUsers();
         if (btn.dataset.act === 'reset') {
+          if (us[name].isAdmin) {
+            showToast('管理员密码在云函数环境变量 ADMIN_PASS 里改，本机重置对云端登录无效', true);
+            return;
+          }
           if (!confirm('把「' + name + '」的密码重置为 A123666？')) return;
           us[name].pwd = await hashPwd(DEFAULT_ADMIN.password);
           delete us[name].pwdPlainInit;
