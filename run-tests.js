@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 
 const SUITES = [
+  ['rule-table.test.js', '表格线识别（三线表还原）'],
   ['layout.test.js', '版式算法（分行/分栏/表格/页边距/标题层级）'],
   ['marker-decode.test.js', '占位符编解码（容忍引擎插空格）'],
   ['glossary.test.js', '术语库 · 符号保护 · 翻译记忆'],
