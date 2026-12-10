@@ -40,7 +40,7 @@
     if (!D) throw new Error('缺少 docx 库，无法生成 Word 文档');
     const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
       WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak,
-      Header, Footer, PageNumber, Column, ColumnBreak } = D;
+      Header, Footer, PageNumber, Column, ColumnBreak, TabStopType, Tab } = D;
 
     const bodySize = opts.bodySize || ir.bodySize || 10.5;
     const pageW = ir.page.width, pageH = ir.page.height;
@@ -179,9 +179,32 @@
         }))
       });
     };
-    const makeFooter = () => new Footer({
-      children: [new Paragraph({
+    /* 页脚：原 PDF 的页脚（期刊名 + 卷期 + DOI）保留在真正的 Word 页脚里，
+     * 并在其上沿画一条分隔线、左右分列 —— 即用户画的"原文横线和文字位置"。
+     * 页码另起一行居中。 */
+    const makeFooter = () => {
+      /* 左右顺序按原文：期刊引文在左、DOI/网址在右（DOI 一定靠右）*/
+      const lines = (hf.footer || []).slice(0, 2).map(x => String(x))
+        .sort((a, b) => (/doi\.org|https?:/i.test(a) ? 1 : 0) - (/doi\.org|https?:/i.test(b) ? 1 : 0));
+      const kids = [];
+      if (lines.length) {
+        const runs = [];
+        lines.forEach((t, i) => {
+          if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
+          runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
+        });
+        kids.push(new Paragraph({
+          tabStops: [{ type: TabStopType.RIGHT, position: 9000 }],
+          spacing: { before: 0, after: 0 },
+          border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
+          children: (typeof Tab === 'function')
+            ? runs
+            : [new TextRun({ text: lines.join('    '), size: Math.round(8 * 2), color: '666666' })]
+        }));
+      }
+      kids.push(new Paragraph({
         alignment: AlignmentType.CENTER,
+        spacing: { before: lines.length ? 60 : 0, after: 0 },
         children: [
           new TextRun({ text: '第 ', size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ children: [PageNumber.CURRENT], size: Math.round(9 * 2), color: '666666' }),
@@ -189,8 +212,9 @@
           new TextRun({ children: [PageNumber.TOTAL_PAGES], size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ text: ' 页', size: Math.round(9 * 2), color: '666666' })
         ]
-      })]
-    });
+      }));
+      return new Footer({ children: kids });
+    };
 
     /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
      * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，

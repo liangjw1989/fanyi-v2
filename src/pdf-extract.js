@@ -172,7 +172,7 @@
         /* 【安全约束】只统计页面上/下"页边带"内的行。
          * 否则"每页都相同的正文"（重复表头、模板化句子）会被误删。 */
         if (!inBand(it, H, band)) continue;
-        const key = Math.round(it.y0 / 2);
+        const key = Math.round(it.y0 / 4);
         if (!byLine.has(key)) byLine.set(key, []);
         byLine.get(key).push(it);
       }
@@ -245,7 +245,7 @@
       const byLine = new Map();
       for (const it of (pg.items || [])) {
         if (!inBand(it, H, band)) continue;
-        const key = Math.round(it.y0 / 2);
+        const key = Math.round(it.y0 / 4);
         if (!byLine.has(key)) byLine.set(key, []);
         byLine.get(key).push(it);
       }
@@ -267,12 +267,64 @@
          * 合成向量（带 pageHeight）是 y 轴向下。判"上半页"要跟着翻。 */
         const yUp = pg.yUp !== false;
         const top = yUp ? (items[0].y0 > H * 0.5) : (items[0].y0 < H * 0.5);
-        found.set(k, { text: text, top: top });
+        /* 有些 PDF 的页面内容流自带翻转矩阵，同一条页脚在有的页落在页顶、有的页落在页底。
+         * 此时"靠 y 判上下"会自相矛盾，改用内容判据：
+         * 含 DOI / 有四位年份 / 较长 → 页脚（期刊引文行）；否则页眉（刊名）。 */
+        const isFooterish = /doi\.org/i.test(text) || /\b(19|20)\d{2}\b/.test(text) || text.length > 30;
+        found.set(k, { text: text, top: isFooterish ? false : true });
       }
     }
     const header = [], footer = [];
     for (const v of found.values()) (v.top ? header : footer).push(v.text);
-    return { header: header.slice(0, maxEach), footer: footer.slice(0, maxEach) };
+    /* 第二遍：不看"是否跨页完全相同"，只看"位置在页边带 + 字号小于正文"，
+     * 把各页页眉页脚带里的行收集起来，出现 ≥2 页就算页面家具。
+     * 这样可以救回"Biomedicines 2026, 14, 259"这类每页都出现、但因为
+     * 年份/卷期不同（或被拆成多个 run）而没进 repeated 集合的引文行。 */
+    const seen = new Set();
+    const edgeLines = new Map();                 // norm text -> { text, pages:Set, footerVotes, headerVotes }
+    for (const pg of (pages || [])) {
+      if (!pg || !pg.items || !pg.items.length) continue;
+      const H2 = pg.height || 842;
+      const yUp2 = pg.yUp !== false;
+      const body = pg.bodySize || 10;
+      const byLine = new Map();
+      for (const it of pg.items) {
+        const dTop = yUp2 ? (H2 - it.y1) : it.y0;
+        const dBot = yUp2 ? it.y0 : (H2 - it.y1);
+        const isTop = dTop < H2 * 0.06, isBot = dBot < H2 * 0.05;
+        if (!isTop && !isBot) continue;
+        if ((it.size || body) >= body * 0.95) continue;   // 小字号才算页眉页脚
+        const key = Math.round(it.y0 / 4);
+        if (!byLine.has(key)) byLine.set(key, { items: [], top: isTop });
+        byLine.get(key).items.push(it);
+      }
+      const pgSeen = new Set();
+      for (const g of byLine.values()) {
+        const text = g.items.slice().sort((a, b) => a.x0 - b.x0)
+          .map(i => i.str).join('').replace(/\s+/g, ' ').trim();
+        if (text.length < 4) continue;
+        const k = norm(text);
+        if (!edgeLines.has(k)) edgeLines.set(k, { text, pages: new Set(), f: 0, tp: 0 });
+        const rec = edgeLines.get(k);
+        if (!pgSeen.has(k)) { rec.pages.add(pg); pgSeen.add(k); }
+        /* 内容判据优先于 y 判据（同一 PDF 里页脚可能出现在页顶）*/
+        const footerish = /doi\.org/i.test(text) || /\b(19|20)\d{2}\b/.test(text);
+        if (footerish) rec.f++; else rec.tp++;
+        seen.add(k);
+      }
+    }
+    for (const rec of edgeLines.values()) {
+      if (rec.pages.size < 2) continue;
+      if (!/[a-z\u4e00-\u9fff]{3,}/i.test(rec.text)) continue;   // 纯页码/符号不要
+      if (found.has(norm(rec.text))) continue;
+      const isFooter = rec.f >= rec.tp;
+      (isFooter ? footer : header).push(rec.text);
+    }
+    return {
+      header: header.slice(0, maxEach),
+      footer: footer.slice(0, maxEach),
+      furniture: seen                              // 供 dropRepeatedText 用：这些行不该留在正文里
+    };
   }
 
   /** 按跨页重复文字丢弃（在 filterMargins 之后调用，作为第二道网） */
@@ -285,17 +337,20 @@
        且只丢页边带内的行（安全约束，见 findRepeatedTexts 注释） */
     const byLine = new Map();
     for (const it of items) {
-      const key = Math.round(it.y0 / 2);
+      const key = Math.round(it.y0 / 4);
       if (!byLine.has(key)) byLine.set(key, []);
       byLine.get(key).push(it);
     }
     const drop = new Set();
+    const furniture = (o && o.furniture) || null;
     for (const arr of byLine.values()) {
       arr.sort((a, b) => a.x0 - b.x0);
       /* 只处理页边带内的行 */
       if (!inBand(arr[0], H, band)) continue;
       const k = norm(lineKeyText(arr));
-      if (k.length >= 6 && repeated.has(k)) for (const it of arr) drop.add(it);
+      /* 命中跨页重复，或命中"页面家具"集合（页眉页脚带里出现过 ≥2 页的行）→ 丢 */
+      const hit = (k.length >= 6 && repeated.has(k)) || (furniture && furniture.has(k));
+      if (hit) for (const it of arr) drop.add(it);
     }
     return { items: items.filter(it => !drop.has(it)), dropped: drop.size };
   }
@@ -531,9 +586,12 @@
       if (repeated.size && opts.keepHeaderFooter !== false) {
         headerFooter = collectHeaderFooter(rawPages, repeated, { band: opts.repeatBand });
       }
-      if (repeated.size) {
+      if (repeated.size || (headerFooter && headerFooter.furniture && headerFooter.furniture.size)) {
+        const furniture = (headerFooter && headerFooter.furniture) || null;
         for (const pg of pages) {
-          const r = dropRepeatedText(pg.items, repeated, { pageHeight: pg.height, band: opts.repeatBand });
+          const r = dropRepeatedText(pg.items, repeated, {
+            pageHeight: pg.height, band: opts.repeatBand, furniture: furniture
+          });
           pg.items = r.items;
           droppedRepeated += r.dropped;
         }
@@ -811,12 +869,26 @@
   function estimateMargins(pages) {
     const lefts = [], rights = [], tops = [], bottoms = [], gaps = [];
     for (const pg of pages) {
+      const H = pg.height || 842;
+      const yUp = pg.yUp !== false;
       for (const it of pg.items) {
+        /* 页眉页脚所在的两条页边带要排除，否则它们会把"右边距"算成 30pt */
+        const dTop = yUp ? (H - it.y1) : it.y0;
+        const dBot = yUp ? it.y0 : (H - it.y1);
+        if (dTop < H * 0.05 || dBot < H * 0.04) continue;
         lefts.push(it.x0); rights.push(pg.width - it.x1);
-        tops.push(it.y0); bottoms.push(pg.height - it.y1);
+        tops.push(dTop); bottoms.push(dBot);
       }
       // 版面上下的大块留白比"5% 分位"更能代表真实页边距
       const lines = layout.groupLines(pg.items);
+      for (const ln of lines) {
+        if (ln.x0 == null || ln.x1 == null) continue;
+        const dTop = yUp ? (H - (ln.y1 != null ? ln.y1 : ln.y0)) : ln.y0;
+        const dBot = yUp ? ln.y0 : (H - (ln.y1 != null ? ln.y1 : ln.y0));
+        if (dTop < H * 0.05 || dBot < H * 0.04) continue;   // 页眉/页脚带不算版心
+        lefts.push(ln.x0);
+        rights.push(pg.width - ln.x1);
+      }
       const sizes = lines.map(l => l.size || 10).sort((a, b) => a - b);
       const medSize = sizes[Math.floor(sizes.length / 2)] || 10;
       for (let i = 1; i < lines.length; i++) {
@@ -844,11 +916,19 @@
     const H = (pages[0] && pages[0].height) || 842;
     const W = (pages[0] && pages[0].width) || 595;
     const clamp = (v, max) => Math.max(18, Math.min(max, Math.round(v * 10) / 10));
+    /* 页边距 = 全文档内容的外框（左右取所有行的最小/最大）。
+     * 用分位数会偏：MDPI 首页有左窄栏、正文页没有，分位数落在两者之间，
+     * 结果 Word 版心比 PDF 窄一截（实测左边距被算成 83pt，实际 36pt）。
+     * 上下仍沿用上面的"最大纵向留白"估计（它对首行位置更准）。 */
+    const L = Math.min.apply(null, lefts.length ? lefts : [56.7]);
+    const R = Math.min.apply(null, rights.length ? rights : [56.7]);
+    const T = (top != null && isFinite(top)) ? top : Math.min.apply(null, tops.length ? tops : [56.7]);
+    const B = (bottom != null && isFinite(bottom)) ? bottom : Math.min.apply(null, bottoms.length ? bottoms : [56.7]);
     return [
-      clamp(q(lefts, 0.05), W * 0.20),
-      clamp(top, H * 0.09),
-      clamp(q(rights, 0.05), W * 0.20),
-      clamp(bottom, H * 0.09)
+      clamp(L, W * 0.22),
+      clamp(T, H * 0.10),
+      clamp(R, W * 0.22),
+      clamp(B, H * 0.10)
     ];
   }
 

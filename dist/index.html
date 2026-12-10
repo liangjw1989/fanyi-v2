@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.4
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.8
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -722,15 +722,22 @@
   function applyTranslation(ir, unit, translated) {
     const text = translated == null ? unit.text : translated;
     if (unit.kind === 'cell') {
-      for (const b of ir.blocks) {
-        if (b.type !== 'table' || b.id !== unit.tableId) continue;
-        const cell = b.rows[unit.row][unit.col];
-        cell.o = cell.text;
-        cell.text = text;
-        cell.translated = true;
-        return true;
-      }
-      return false;
+      const tb = findTable(ir, unit.tableId);
+      if (!tb) return false;
+      const cell = tb.rows[unit.row][unit.col];
+      const base = (cell.runs && cell.runs[0]) || {};
+      cell.o = cell.text;
+      cell.text = text;
+      /* 单元格可能同时带 runs（表格线通道产出的表格就是 text+runs）：
+       * 只改 text 不改 runs，渲染时仍会取 runs 里的原文，
+       * 表现为"表格里全是英文、正文却是中文"。 */
+      cell.runs = [{
+        t: text,
+        size: base.size, b: base.b, i: base.i, u: base.u,
+        sup: base.sup, sub: base.sub, color: base.color, font: base.font
+      }];
+      cell.translated = true;
+      return true;
     }
     if (unit.kind === 'caption') {
       const b = findBlock(ir, unit.blockId);
@@ -744,6 +751,22 @@
     b.runs = redistributeRuns(b.runs, text);
     b.translated = true;
     return true;
+  }
+
+  /* 按 id 找表格块（含分栏容器里的表格）：回填译文时必须能找到，
+   * 否则表格单元译文会被静默丢弃。 */
+  function findTable(ir, id) {
+    for (const b of ir.blocks || []) {
+      if (b.type === 'table' && b.id === id) return b;
+      if (b.type === 'container') {
+        for (const g of b.columns || []) {
+          for (const cb of g.blocks || []) {
+            if (cb.type === 'table' && cb.id === id) return cb;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   function findBlock(ir, id) {
@@ -2003,7 +2026,25 @@
         if (txt.length > maxCellLen) maxCellLen = txt.length;
       }
     }
-    if (totalCells && longCells / totalCells > 0.35) return null;
+
+    /* 强表格证据：列数固定（众数 ≥3 列）且绝大多数行都是这个列数。
+     * 综述类论文的表格（如 MDPI Table 1）单元格里就是长句子，会被下面
+     * 的"正文防误判"全部拒掉，结果整张表碎成上百个段落、看着像"只翻译了一半"。
+     * 而正文被拍平后每行通常只有 1~2 个片段，不会出现"稳定的 3 列以上"。
+     * 所以只要有稳定列结构，就按表格处理，只保留行数上限兜底。 */
+    let strongTable = false;
+    {
+      const hist = {};
+      for (const cells of rowsCells) hist[cells.length] = (hist[cells.length] || 0) + 1;
+      let modeK = 0, modeN = 0;
+      for (const k of Object.keys(hist)) {
+        const n = Number(k);
+        if (n >= 3 && hist[k] > modeN) { modeN = hist[k]; modeK = n; }
+      }
+      strongTable = modeK >= 3 && rowsCells.length >= 8 && modeN / rowsCells.length >= 0.8;
+    }
+
+    if (!strongTable && totalCells && longCells / totalCells > 0.35) return null;
 
     /* ------------------------------------------------------------------
      * 正文防误判：两栏页面的文字被拍平后，极易被当成"两列的表格"。
@@ -2014,7 +2055,7 @@
      *   · 行数过多（表格极少连续几十行，正文才会）
      * 宁可把表格当正文（少动原稿），也不要把正文当表格（整页被拆碎）。
      * ------------------------------------------------------------------ */
-    if (opts.strictProse !== false) {
+    if (opts.strictProse !== false && !strongTable) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
       if (maxCellLen > (opts.maxCellChars || 56)) return null;
       if (rows.length > (opts.maxTableRows || 80)) return null;
@@ -3124,7 +3165,7 @@
         /* 【安全约束】只统计页面上/下"页边带"内的行。
          * 否则"每页都相同的正文"（重复表头、模板化句子）会被误删。 */
         if (!inBand(it, H, band)) continue;
-        const key = Math.round(it.y0 / 2);
+        const key = Math.round(it.y0 / 4);
         if (!byLine.has(key)) byLine.set(key, []);
         byLine.get(key).push(it);
       }
@@ -3197,7 +3238,7 @@
       const byLine = new Map();
       for (const it of (pg.items || [])) {
         if (!inBand(it, H, band)) continue;
-        const key = Math.round(it.y0 / 2);
+        const key = Math.round(it.y0 / 4);
         if (!byLine.has(key)) byLine.set(key, []);
         byLine.get(key).push(it);
       }
@@ -3211,17 +3252,72 @@
         const text = pick.map(i => i.str).join('').replace(/\s+/g, ' ').trim();
         const k = norm(text), kRaw = norm(rawText);
         if (k.length < 6 || !(repeated.has(k) || repeated.has(kRaw))) continue;
+        /* 页码（"2 of 30"、"第 2 页 / 共 36 页"、"Page 3 of 9"）归一化后只剩
+         * "# of #"，跨页完全"重复"，会被误当成页眉。要求至少一个 3 字以上的词。 */
+        if (!/[a-z\u4e00-\u9fff]{3,}/i.test(k)) continue;
         if (found.has(k)) continue;              // 同一个页眉只收一次（取第一次出现的原样）
         /* y 轴方向随页而定：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
          * 合成向量（带 pageHeight）是 y 轴向下。判"上半页"要跟着翻。 */
         const yUp = pg.yUp !== false;
         const top = yUp ? (items[0].y0 > H * 0.5) : (items[0].y0 < H * 0.5);
-        found.set(k, { text: text, top: top });
+        /* 有些 PDF 的页面内容流自带翻转矩阵，同一条页脚在有的页落在页顶、有的页落在页底。
+         * 此时"靠 y 判上下"会自相矛盾，改用内容判据：
+         * 含 DOI / 有四位年份 / 较长 → 页脚（期刊引文行）；否则页眉（刊名）。 */
+        const isFooterish = /doi\.org/i.test(text) || /\b(19|20)\d{2}\b/.test(text) || text.length > 30;
+        found.set(k, { text: text, top: isFooterish ? false : true });
       }
     }
     const header = [], footer = [];
     for (const v of found.values()) (v.top ? header : footer).push(v.text);
-    return { header: header.slice(0, maxEach), footer: footer.slice(0, maxEach) };
+    /* 第二遍：不看"是否跨页完全相同"，只看"位置在页边带 + 字号小于正文"，
+     * 把各页页眉页脚带里的行收集起来，出现 ≥2 页就算页面家具。
+     * 这样可以救回"Biomedicines 2026, 14, 259"这类每页都出现、但因为
+     * 年份/卷期不同（或被拆成多个 run）而没进 repeated 集合的引文行。 */
+    const seen = new Set();
+    const edgeLines = new Map();                 // norm text -> { text, pages:Set, footerVotes, headerVotes }
+    for (const pg of (pages || [])) {
+      if (!pg || !pg.items || !pg.items.length) continue;
+      const H2 = pg.height || 842;
+      const yUp2 = pg.yUp !== false;
+      const body = pg.bodySize || 10;
+      const byLine = new Map();
+      for (const it of pg.items) {
+        const dTop = yUp2 ? (H2 - it.y1) : it.y0;
+        const dBot = yUp2 ? it.y0 : (H2 - it.y1);
+        const isTop = dTop < H2 * 0.06, isBot = dBot < H2 * 0.05;
+        if (!isTop && !isBot) continue;
+        if ((it.size || body) >= body * 0.95) continue;   // 小字号才算页眉页脚
+        const key = Math.round(it.y0 / 4);
+        if (!byLine.has(key)) byLine.set(key, { items: [], top: isTop });
+        byLine.get(key).items.push(it);
+      }
+      const pgSeen = new Set();
+      for (const g of byLine.values()) {
+        const text = g.items.slice().sort((a, b) => a.x0 - b.x0)
+          .map(i => i.str).join('').replace(/\s+/g, ' ').trim();
+        if (text.length < 4) continue;
+        const k = norm(text);
+        if (!edgeLines.has(k)) edgeLines.set(k, { text, pages: new Set(), f: 0, tp: 0 });
+        const rec = edgeLines.get(k);
+        if (!pgSeen.has(k)) { rec.pages.add(pg); pgSeen.add(k); }
+        /* 内容判据优先于 y 判据（同一 PDF 里页脚可能出现在页顶）*/
+        const footerish = /doi\.org/i.test(text) || /\b(19|20)\d{2}\b/.test(text);
+        if (footerish) rec.f++; else rec.tp++;
+        seen.add(k);
+      }
+    }
+    for (const rec of edgeLines.values()) {
+      if (rec.pages.size < 2) continue;
+      if (!/[a-z\u4e00-\u9fff]{3,}/i.test(rec.text)) continue;   // 纯页码/符号不要
+      if (found.has(norm(rec.text))) continue;
+      const isFooter = rec.f >= rec.tp;
+      (isFooter ? footer : header).push(rec.text);
+    }
+    return {
+      header: header.slice(0, maxEach),
+      footer: footer.slice(0, maxEach),
+      furniture: seen                              // 供 dropRepeatedText 用：这些行不该留在正文里
+    };
   }
 
   /** 按跨页重复文字丢弃（在 filterMargins 之后调用，作为第二道网） */
@@ -3234,17 +3330,20 @@
        且只丢页边带内的行（安全约束，见 findRepeatedTexts 注释） */
     const byLine = new Map();
     for (const it of items) {
-      const key = Math.round(it.y0 / 2);
+      const key = Math.round(it.y0 / 4);
       if (!byLine.has(key)) byLine.set(key, []);
       byLine.get(key).push(it);
     }
     const drop = new Set();
+    const furniture = (o && o.furniture) || null;
     for (const arr of byLine.values()) {
       arr.sort((a, b) => a.x0 - b.x0);
       /* 只处理页边带内的行 */
       if (!inBand(arr[0], H, band)) continue;
       const k = norm(lineKeyText(arr));
-      if (k.length >= 6 && repeated.has(k)) for (const it of arr) drop.add(it);
+      /* 命中跨页重复，或命中"页面家具"集合（页眉页脚带里出现过 ≥2 页的行）→ 丢 */
+      const hit = (k.length >= 6 && repeated.has(k)) || (furniture && furniture.has(k));
+      if (hit) for (const it of arr) drop.add(it);
     }
     return { items: items.filter(it => !drop.has(it)), dropped: drop.size };
   }
@@ -3435,8 +3534,17 @@
        * transform[5]（PDF 用户空间，y 轴向上）；只有带 pageHeight 的"合成向量"
        * 才会被换算成 y 轴向下。方向记在页上，交给 layout 决定排序方式。 */
       const yUp = !textContent.items.some(it => it && it.pageHeight != null);
+      /* 表格线：MDPI/Elsevier 的三线表只有横线、没有竖线，靠"宽空档"切不开
+       * 单元格（单元格里是整句长文本，没有任何稳定的空档列）。
+       * 所以把页面上的横线取出来，用横线切"行带"，再在行带内按空档切单元格。
+       * 取不到（纯文本 PDF、图片型 PDF）就返回 null，走原来的启发式。 */
+      let rulesH = null;
+      try {
+        if (items.length > 20) rulesH = await pageRulesH(page, viewport, yUp, pdfjs);
+      } catch (e) { rulesH = null; }
       pages.push({
         yUp: yUp,
+        rulesH: rulesH,
         number: p, width: viewport.width, height: viewport.height,
         items: normalizePageCoords(deduped, viewport.width, viewport.height),
         /* 过滤前的原始项：filterMargins 会把页眉页脚当场丢掉，
@@ -3471,9 +3579,12 @@
       if (repeated.size && opts.keepHeaderFooter !== false) {
         headerFooter = collectHeaderFooter(rawPages, repeated, { band: opts.repeatBand });
       }
-      if (repeated.size) {
+      if (repeated.size || (headerFooter && headerFooter.furniture && headerFooter.furniture.size)) {
+        const furniture = (headerFooter && headerFooter.furniture) || null;
         for (const pg of pages) {
-          const r = dropRepeatedText(pg.items, repeated, { pageHeight: pg.height, band: opts.repeatBand });
+          const r = dropRepeatedText(pg.items, repeated, {
+            pageHeight: pg.height, band: opts.repeatBand, furniture: furniture
+          });
           pg.items = r.items;
           droppedRepeated += r.dropped;
         }
@@ -3562,6 +3673,33 @@
         })()
       });
       // 同一"栏带"内的区域（左栏/右栏）合并成一个分栏容器，输出时才能保住双栏版式
+      /* 有表格线的页（期刊三线表）：先把表格按横线整块还原，正文只保留表格
+       * 之外的行，再按"表格上方 → 表格 → 表格下方"的顺序拼回去。 */
+      const ruleTables = tablesFromRules(pg);
+      if (ruleTables && ruleTables.length) {
+        const inTable = (it) => ruleTables.some(t => it.y0 >= t.top - 1 && it.y0 <= t.bot + 1);
+        const outside = pg.items.filter(it => !inTable(it));
+        const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false }) : [];
+        const parts = [];
+        for (const r of regs) {
+          const bs = flatBlocksOf([r], bodySize);
+          if (!bs.length) continue;
+          const cy = ((r.box && r.box.y0 != null ? r.box.y0 : 0) + (r.box && r.box.y1 != null ? r.box.y1 : 0)) / 2;
+          parts.push({ key: pg.yUp !== false ? -cy : cy, blocks: bs });
+        }
+        for (const t of ruleTables) {
+          const block = tableToIR(t, bodySize);
+          if (!block) continue;
+          const cy = (t.top + t.bot) / 2;
+          parts.push({ key: pg.yUp !== false ? -cy : cy, blocks: [block] });
+        }
+        parts.sort((a, b) => a.key - b.key);
+        for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
+        if (pageIdx < pages.length - 1 && blocks.length) {
+          blocks.push({ id: core.uid('b'), type: 'pagebreak' });
+        }
+        return;
+      }
       let pendingBand = null;
       /* 一栏的"真实左右边界"。
        * 直接用 min(x0)/max(x1) 会被一两类"从页面左边缘一直排到右缘"的行拖坏
@@ -3680,13 +3818,24 @@
       }
     });
 
+    /* 页边距：上下按页高夹取（见 estimateMargins），左右再压一次上限。
+     * 不再用"分栏容器总宽反推左边距"——容器的两栏宽度不含栏间距，
+     * 反推出来的左边距会偏小（实测某双栏样本被压到 18pt），
+     * 而单纯夹个上限既能修掉 MDPI 那种 119pt 的离谱左边距，又不会动正常样本。 */
+    const margin = estimateMargins(pages);
+    if (pages[0]) {
+      const W = pages[0].width;
+      margin[0] = Math.max(18, Math.min(margin[0], Math.round(W * 0.14 * 10) / 10));
+      margin[2] = Math.max(12, Math.min(margin[2], Math.round(W * 0.14 * 10) / 10));
+    }
+
     const ir = core.newIR({
       source: 'pdf',
       fileName: opts.fileName || '',
       page: {
         width: pages[0] ? Math.round(pages[0].width * 100) / 100 : 595.28,
         height: pages[0] ? Math.round(pages[0].height * 100) / 100 : 841.89,
-        margin: estimateMargins(pages)
+        margin: margin
       },
       assets: assets
     });
@@ -3713,12 +3862,26 @@
   function estimateMargins(pages) {
     const lefts = [], rights = [], tops = [], bottoms = [], gaps = [];
     for (const pg of pages) {
+      const H = pg.height || 842;
+      const yUp = pg.yUp !== false;
       for (const it of pg.items) {
+        /* 页眉页脚所在的两条页边带要排除，否则它们会把"右边距"算成 30pt */
+        const dTop = yUp ? (H - it.y1) : it.y0;
+        const dBot = yUp ? it.y0 : (H - it.y1);
+        if (dTop < H * 0.05 || dBot < H * 0.04) continue;
         lefts.push(it.x0); rights.push(pg.width - it.x1);
-        tops.push(it.y0); bottoms.push(pg.height - it.y1);
+        tops.push(dTop); bottoms.push(dBot);
       }
       // 版面上下的大块留白比"5% 分位"更能代表真实页边距
       const lines = layout.groupLines(pg.items);
+      for (const ln of lines) {
+        if (ln.x0 == null || ln.x1 == null) continue;
+        const dTop = yUp ? (H - (ln.y1 != null ? ln.y1 : ln.y0)) : ln.y0;
+        const dBot = yUp ? ln.y0 : (H - (ln.y1 != null ? ln.y1 : ln.y0));
+        if (dTop < H * 0.05 || dBot < H * 0.04) continue;   // 页眉/页脚带不算版心
+        lefts.push(ln.x0);
+        rights.push(pg.width - ln.x1);
+      }
       const sizes = lines.map(l => l.size || 10).sort((a, b) => a - b);
       const medSize = sizes[Math.floor(sizes.length / 2)] || 10;
       for (let i = 1; i < lines.length; i++) {
@@ -3741,13 +3904,231 @@
       const bottomsFromGap = pages.map(pg => pg.height - g.before);
       bottom = Math.min(bottom, Math.min(...bottomsFromGap));
     }
-    const clamp = v => Math.max(18, Math.min(140, Math.round(v * 10) / 10));
-    return [clamp(q(lefts, 0.05)), clamp(top), clamp(q(rights, 0.05)), clamp(bottom)];
+    /* 上/下边距上限压到 9% 页高：MDPI 这类版式顶部有 logo 带 + "N of M" 页眉，
+     * 会把"最大留白"估成 120pt 以上，Word 里正文被顶到页面中间，看起来"格式全变了"。 */
+    const H = (pages[0] && pages[0].height) || 842;
+    const W = (pages[0] && pages[0].width) || 595;
+    const clamp = (v, max) => Math.max(18, Math.min(max, Math.round(v * 10) / 10));
+    /* 页边距 = 全文档内容的外框（左右取所有行的最小/最大）。
+     * 用分位数会偏：MDPI 首页有左窄栏、正文页没有，分位数落在两者之间，
+     * 结果 Word 版心比 PDF 窄一截（实测左边距被算成 83pt，实际 36pt）。
+     * 上下仍沿用上面的"最大纵向留白"估计（它对首行位置更准）。 */
+    const L = Math.min.apply(null, lefts.length ? lefts : [56.7]);
+    const R = Math.min.apply(null, rights.length ? rights : [56.7]);
+    const T = (top != null && isFinite(top)) ? top : Math.min.apply(null, tops.length ? tops : [56.7]);
+    const B = (bottom != null && isFinite(bottom)) ? bottom : Math.min.apply(null, bottoms.length ? bottoms : [56.7]);
+    return [
+      clamp(L, W * 0.22),
+      clamp(T, H * 0.10),
+      clamp(R, W * 0.22),
+      clamp(B, H * 0.10)
+    ];
   }
 
   /**
    * 表格区域 → IR 表格块
    */
+  /* ---------------- 表格线（横线）通道 ----------------
+   * 为什么需要：MDPI / Elsevier 的三线表只有横线，没有竖线；单元格里是整句
+   * 长文本，既没有稳定空档、也没有短词特征，靠 detectTable 的启发式必然失败
+   * （实测某 30 页综述的 Table 1 被拆成 100 多段英文碎片，看着像"只翻译了一半"）。
+   * 做法：把页面上的横线取出来 → 相邻横线之间就是一个"行带" → 行带内按 x 空档
+   * 切单元格 → 用各行的单元格中心聚类出列 → 拼成 grid 交给 tableToIR。 */
+
+  /** 取一页的横线，坐标换成与 items 一致（yUp 时用 PDF 用户空间，否则翻成 y 向下）*/
+  async function pageRulesH(page, viewport, yUp, pdfjs) {
+    if (!page || typeof page.getOperatorList !== 'function') return null;
+    const O = pdfjs.OPS;
+    const ops = await page.getOperatorList();
+    const mul = (m, n) => [
+      m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+      m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+      m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]
+    ];
+    const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+    const nmOf = fn => {
+      for (const k in O) if (O[k] === fn) return k;
+      return '';
+    };
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const stack = [];
+    const out = [];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const nm = nmOf(ops.fnArray[i]);
+      const a = ops.argsArray[i];
+      if (nm === 'save') stack.push(ctm.slice());
+      else if (nm === 'restore') ctm = stack.pop() || ctm;
+      else if (nm === 'transform') { ctm = mul(ctm, a); }
+      else if (nm === 'constructPath') {
+        const g = a[0], ar = a[1] || [];
+        let k = 0, cur = null;
+        for (const sub of g) {
+          if (sub === O.moveTo) { cur = ap(ctm, ar[k], ar[k + 1]); k += 2; }
+          else if (sub === O.lineTo) {
+            const p2 = ap(ctm, ar[k], ar[k + 1]); k += 2;
+            if (cur && Math.abs(p2[1] - cur[1]) < 0.6 && Math.abs(p2[0] - cur[0]) > 2) {
+              out.push({
+                y: yUp ? p2[1] : (viewport.height - p2[1]),
+                x0: Math.min(p2[0], cur[0]),
+                x1: Math.max(p2[0], cur[0])
+              });
+            }
+            cur = p2;
+          } else if (sub === O.rectangle) { k += 4; }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 单元格文字：行内按 x 拼、行间按阅读方向拼（yUp 时 y 大的在上）*/
+  function cellTextOf(items, yUp) {
+    const lines = [];
+    const sorted = items.slice().sort((a, b) => yUp ? (b.y0 - a.y0) : (a.y0 - b.y0));
+    for (const it of sorted) {
+      let ln = null;
+      for (const l of lines) if (Math.abs(l.y - it.y0) < 4) { ln = l; break; }
+      if (!ln) { ln = { y: it.y0, parts: [] }; lines.push(ln); }
+      ln.parts.push(it);
+    }
+    lines.sort((a, b) => yUp ? (b.y - a.y) : (a.y - b.y));
+    return lines.map(l => l.parts.sort((a, b) => a.x0 - b.x0).map(p => p.str).join(''))
+      .join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 从横线还原表格；没有横线或结构不成立就返回 null */
+  function tablesFromRules(pg) {
+    if (!pg || !pg.rulesH || pg.rulesH.length < 4) return null;
+    const yUp = pg.yUp !== false;
+    /* 同一扣、同跨度的横线归为一组（一页可能有多张表）*/
+    const groups = [];
+    for (const h of pg.rulesH) {
+      let g = null;
+      for (const x of groups) {
+        if (Math.abs(x.x0 - h.x0) < 3 && Math.abs(x.x1 - h.x1) < 3) { g = x; break; }
+      }
+      if (!g) { g = { x0: h.x0, x1: h.x1, ys: [] }; groups.push(g); }
+      if (!g.ys.some(y => Math.abs(y - h.y) < 2)) g.ys.push(h.y);
+    }
+    const tables = [];
+    for (const g of groups) {
+      if (g.x1 - g.x0 < pg.width * 0.45) continue;
+      /* 至少要 4 条横线（=3 个行带起步），三线表才有意义；
+       * 只要求 5 条会把小的 3 行表直接丢掉。 */
+      if (g.ys.length < 4) continue;
+      g.ys.sort((a, b) => a - b);
+      /* y-up 空间里 y 越大越靠上，排序后是"从下往上"；表格行必须自上而下，
+       * 否则表头会跑到表格中间（实测 MDPI 表头被塞到第 3 行）。 */
+      if (yUp) g.ys.reverse();
+      const bandsAll = [];
+      for (let i = 0; i < g.ys.length - 1; i++) {
+        const lo = Math.min(g.ys[i], g.ys[i + 1]);
+        const hi = Math.max(g.ys[i], g.ys[i + 1]);
+        const inside = pg.items.filter(it =>
+          it.y0 >= lo - 1 && it.y0 <= hi + 1 && it.x0 >= g.x0 - 4 && it.x0 <= g.x1 + 4);
+        if (!inside.length) continue;
+        /* 行带内按 x 空档切单元格（空档阈值 6pt：比字间距大，比栏间距小）*/
+        const byX = inside.slice().sort((a, b) => a.x0 - b.x0);
+        const cells = [];
+        let cur = null;
+        for (const it of byX) {
+          if (!cur) { cur = { x0: it.x0, x1: it.x1, items: [it] }; continue; }
+          if (it.x0 - cur.x1 > 6) { cells.push(cur); cur = { x0: it.x0, x1: it.x1, items: [it] }; }
+          else { cur.x1 = Math.max(cur.x1, it.x1); cur.items.push(it); }
+        }
+        if (cur) cells.push(cur);
+        /* 行带校验：真正的表格行至少 3 个单元格（多列表格必有），
+         * 而"两条线之间夹着正文"的那种带只有 1 个（整段正文被拼成一格）。
+         * 阈值不能只看高度：MDPI 表格一行有 6~8 行文字，行高能到 150pt，
+         * 只按高度过滤会把真表格行一起丢掉（实测退化成 1 张 2 行表）。 */
+        if (cells.length < 3) continue;
+        if (hi - lo > 320) continue;
+        bandsAll.push({ lo, hi, cells, y: hi });
+      }
+      /* 按 y 相邻切成多张表（中间被正文隔开的就是两张表）。
+       * 阈值要大于"最高的表格行"：MDPI 表格一行能有 150pt 高，
+       * 取 7 倍正文高度会把一张表切成 4 张（实测）。 */
+      const maxRunGap = Math.max(200, (pg.bodySize || 10) * 24);
+      const runs = [];
+      for (const b of bandsAll) {
+        const last = runs[runs.length - 1];
+        if (last && Math.abs(last[last.length - 1].y - b.y) < maxRunGap) last.push(b);
+        else runs.push([b]);
+      }
+      for (const bands of runs) {
+        /* 单行带也可以是合法表格（只有一条数据行的表），不能因为"只有 1 行"丢掉 */
+        if (!bands.length) continue;
+        /* 列锚点：取单元格数最多的那条带（通常是表头）*/
+        let anchorBand = bands[0];
+        for (const b of bands) if (b.cells.length > anchorBand.cells.length) anchorBand = b;
+        if (anchorBand.cells.length < 3) continue;
+        const anchors = anchorBand.cells.map(c => (c.x0 + c.x1) / 2).sort((a, b) => a - b);
+        const colCount = anchors.length;
+        const grid = bands.map(b => {
+          const row = new Array(colCount).fill(null);
+          for (const c of b.cells) {
+            const mid = (c.x0 + c.x1) / 2;
+            let best = 0, bd = Infinity;
+            for (let i = 0; i < colCount; i++) {
+              const d = Math.abs(anchors[i] - mid);
+              if (d < bd) { bd = d; best = i; }
+            }
+            if (row[best]) row[best] = { items: row[best].items.concat(c.items) };
+            else row[best] = { items: c.items.slice() };
+          }
+          return row.map(cell => {
+            if (!cell) return null;
+            const text = cellTextOf(cell.items, yUp);
+            const size = cell.items.length ? Math.round(cell.items[0].size * 10) / 10 : null;
+            return {
+              items: [{
+                str: text, size: size, font: cell.items[0].font || '',
+                x0: Math.min.apply(null, cell.items.map(i => i.x0)),
+                x1: Math.max.apply(null, cell.items.map(i => i.x1)),
+                y0: cell.items[0].y0
+              }]
+            };
+          });
+        });
+        /* 列分界 = 相邻锚点中点 */
+        const walls = [];
+        for (let i = 1; i < colCount; i++) walls.push((anchors[i - 1] + anchors[i]) / 2);
+        tables.push({
+          top: Math.min.apply(null, bands.map(b => b.lo)),
+          bot: Math.max.apply(null, bands.map(b => b.hi)),
+          grid: grid, colCount: colCount, walls: walls, quality: 1, fromRules: true
+        });
+      }
+    }
+    if (!tables.length) return null;
+    /* 按视觉顺序（页面自上而下）返回 */
+    tables.sort((a, b) => yUp ? (b.top - a.top) : (a.top - b.top));
+    return tables;
+  }
+
+  /** 把区域里的文字变成块（不合并分栏容器，供"表格页"使用）*/
+  function flatBlocksOf(regions, bodySize) {
+    const out = [];
+    for (const region of regions || []) {
+      const lines = region.lines || [];
+      if (!lines.length) continue;
+      const segs = segmentTableAndText(lines);
+      for (const seg of segs) {
+        if (seg.kind === 'table') {
+          const block = tableToIR(seg.table, bodySize);
+          if (block) out.push(block);
+          continue;
+        }
+        const paras = linesToParagraphs(seg.lines);
+        for (const para of paras) {
+          const b = paragraphToIR(para, bodySize, region);
+          if (b) out.push(b);
+        }
+      }
+    }
+    return out;
+  }
+
   function tableToIR(t, bodySize) {
     if (!t || !t.grid || !t.grid.length) return null;
     const rows = t.grid.map(row => row.map(cell => {
@@ -3884,7 +4265,10 @@
   return {
     extractPDF, makeItem, filterMargins, findRepeatedTexts, dropRepeatedText, collectHeaderFooter, linesToParagraphs, segmentTableAndText,
     tableToIR, paragraphToIR, inferStyle, fontsCompat, normalizePageCoords,
-    estimateMargins, dedupeTextLayers
+    estimateMargins, dedupeTextLayers,
+    /* 仅测试用：直接验证"表格线"通道的分组/行带/列聚类逻辑 */
+    __tablesFromRules: tablesFromRules,
+    __cellTextOf: cellTextOf
   };
 });
 
@@ -4136,7 +4520,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.4 | sha256:38ef9bf9d3a2db46 | 2026-12-09 -->
+<!-- build: v2.9.8 | sha256:6eb204e9b058c947 | 2026-12-10 -->
 </body></html>`;
   }
 
@@ -4346,7 +4730,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (!D) throw new Error('缺少 docx 库，无法生成 Word 文档');
     const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
       WidthType, AlignmentType, BorderStyle, HeadingLevel, ShadingType, VerticalAlign, PageBreak,
-      Header, Footer, PageNumber, Column, ColumnBreak } = D;
+      Header, Footer, PageNumber, Column, ColumnBreak, TabStopType, Tab } = D;
 
     const bodySize = opts.bodySize || ir.bodySize || 10.5;
     const pageW = ir.page.width, pageH = ir.page.height;
@@ -4485,9 +4869,32 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         }))
       });
     };
-    const makeFooter = () => new Footer({
-      children: [new Paragraph({
+    /* 页脚：原 PDF 的页脚（期刊名 + 卷期 + DOI）保留在真正的 Word 页脚里，
+     * 并在其上沿画一条分隔线、左右分列 —— 即用户画的"原文横线和文字位置"。
+     * 页码另起一行居中。 */
+    const makeFooter = () => {
+      /* 左右顺序按原文：期刊引文在左、DOI/网址在右（DOI 一定靠右）*/
+      const lines = (hf.footer || []).slice(0, 2).map(x => String(x))
+        .sort((a, b) => (/doi\.org|https?:/i.test(a) ? 1 : 0) - (/doi\.org|https?:/i.test(b) ? 1 : 0));
+      const kids = [];
+      if (lines.length) {
+        const runs = [];
+        lines.forEach((t, i) => {
+          if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
+          runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
+        });
+        kids.push(new Paragraph({
+          tabStops: [{ type: TabStopType.RIGHT, position: 9000 }],
+          spacing: { before: 0, after: 0 },
+          border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
+          children: (typeof Tab === 'function')
+            ? runs
+            : [new TextRun({ text: lines.join('    '), size: Math.round(8 * 2), color: '666666' })]
+        }));
+      }
+      kids.push(new Paragraph({
         alignment: AlignmentType.CENTER,
+        spacing: { before: lines.length ? 60 : 0, after: 0 },
         children: [
           new TextRun({ text: '第 ', size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ children: [PageNumber.CURRENT], size: Math.round(9 * 2), color: '666666' }),
@@ -4495,8 +4902,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           new TextRun({ children: [PageNumber.TOTAL_PAGES], size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ text: ' 页', size: Math.round(9 * 2), color: '666666' })
         ]
-      })]
-    });
+      }));
+      return new Footer({ children: kids });
+    };
 
     /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
      * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，
@@ -7102,7 +7510,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.4';
+  const VERSION = '2.9.8';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
