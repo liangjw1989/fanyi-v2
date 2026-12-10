@@ -949,19 +949,26 @@
     };
     const lineLefts = pageLefts.concat(lefts);
     const lineRights = pageRights.concat(rights);
-    /* 左边距取「众数」与「10% 分位数」中较小者：
-     *  - 众数：命中"正文所有行都从同一 x 开始"的常见情况（本样本 165pt 正好等于原文的 166pt）；
-     *  - 10% 分位：命中"首页带左侧窄栏、正文页不带"的版式（MDPI/Frontiers），
-     *    这时窄栏那几十行的 x 更小，取小者才不会把正文推到页面中间。
-     * 两者都失效时退回逐页最小的中位数。 */
+    /* 左右边距：以「行首 x 的众数」为准 —— 正文所有行几乎都从同一个 x 开始，
+     * 众数就是版心左边界（本样本 165pt，与原文 166pt 一致）。
+     *
+     * 唯一的例外：当众数已经超过页宽的 28%，说明"行数最多的那一列"并不是版心
+     * 左边界，而是双栏里的右栏 / 带左侧元信息栏的版式（MDPI、Frontiers 首页）。
+     * 这时改用 10% 分位数（窄栏那一侧）。
+     *
+     * 曾经写成 min(众数, 10%分位)，在 30 页的长文档上会翻车：单位信息、参考文献、
+     * 表格单元格等零星短行把分位数拉到 51pt，于是正文被顶到纸边（用户看到的"通页"）。
+     */
     const modeL = modeOf(lineLefts), qL = q(lineLefts, 0.10);
     const modeR = modeOf(lineRights), qR = q(lineRights, 0.10);
-    const L = modeL != null && qL != null ? Math.min(modeL, qL)
-      : (modeL != null ? modeL : (qL != null ? qL
-        : (median(pageLefts) != null ? median(pageLefts) : Math.min.apply(null, lefts.length ? lefts : [56.7]))));
-    const R = modeR != null && qR != null ? Math.min(modeR, qR)
-      : (modeR != null ? modeR : (qR != null ? qR
-        : (median(pageRights) != null ? median(pageRights) : Math.min.apply(null, rights.length ? rights : [56.7]))));
+    const pick = (mode, qq, fallbackList) => {
+      if (mode != null && mode <= W * 0.28) return mode;
+      if (qq != null) return qq;
+      if (mode != null) return mode;
+      return Math.min.apply(null, fallbackList.length ? fallbackList : [56.7]);
+    };
+    const L = pick(modeL, qL, lefts);
+    const R = pick(modeR, qR, rights);
     const T = (top != null && isFinite(top)) ? top : Math.min.apply(null, tops.length ? tops : [56.7]);
     const B = (bottom != null && isFinite(bottom)) ? bottom : Math.min.apply(null, bottoms.length ? bottoms : [56.7]);
     if (typeof process !== 'undefined' && process.env && process.env.DBG_MARGIN) {

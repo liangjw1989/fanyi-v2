@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.9
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.10
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3942,19 +3942,26 @@
     };
     const lineLefts = pageLefts.concat(lefts);
     const lineRights = pageRights.concat(rights);
-    /* 左边距取「众数」与「10% 分位数」中较小者：
-     *  - 众数：命中"正文所有行都从同一 x 开始"的常见情况（本样本 165pt 正好等于原文的 166pt）；
-     *  - 10% 分位：命中"首页带左侧窄栏、正文页不带"的版式（MDPI/Frontiers），
-     *    这时窄栏那几十行的 x 更小，取小者才不会把正文推到页面中间。
-     * 两者都失效时退回逐页最小的中位数。 */
+    /* 左右边距：以「行首 x 的众数」为准 —— 正文所有行几乎都从同一个 x 开始，
+     * 众数就是版心左边界（本样本 165pt，与原文 166pt 一致）。
+     *
+     * 唯一的例外：当众数已经超过页宽的 28%，说明"行数最多的那一列"并不是版心
+     * 左边界，而是双栏里的右栏 / 带左侧元信息栏的版式（MDPI、Frontiers 首页）。
+     * 这时改用 10% 分位数（窄栏那一侧）。
+     *
+     * 曾经写成 min(众数, 10%分位)，在 30 页的长文档上会翻车：单位信息、参考文献、
+     * 表格单元格等零星短行把分位数拉到 51pt，于是正文被顶到纸边（用户看到的"通页"）。
+     */
     const modeL = modeOf(lineLefts), qL = q(lineLefts, 0.10);
     const modeR = modeOf(lineRights), qR = q(lineRights, 0.10);
-    const L = modeL != null && qL != null ? Math.min(modeL, qL)
-      : (modeL != null ? modeL : (qL != null ? qL
-        : (median(pageLefts) != null ? median(pageLefts) : Math.min.apply(null, lefts.length ? lefts : [56.7]))));
-    const R = modeR != null && qR != null ? Math.min(modeR, qR)
-      : (modeR != null ? modeR : (qR != null ? qR
-        : (median(pageRights) != null ? median(pageRights) : Math.min.apply(null, rights.length ? rights : [56.7]))));
+    const pick = (mode, qq, fallbackList) => {
+      if (mode != null && mode <= W * 0.28) return mode;
+      if (qq != null) return qq;
+      if (mode != null) return mode;
+      return Math.min.apply(null, fallbackList.length ? fallbackList : [56.7]);
+    };
+    const L = pick(modeL, qL, lefts);
+    const R = pick(modeR, qR, rights);
     const T = (top != null && isFinite(top)) ? top : Math.min.apply(null, tops.length ? tops : [56.7]);
     const B = (bottom != null && isFinite(bottom)) ? bottom : Math.min.apply(null, bottoms.length ? bottoms : [56.7]);
     if (typeof process !== 'undefined' && process.env && process.env.DBG_MARGIN) {
@@ -4568,7 +4575,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.9 | sha256:ce40322a16c1b758 | 2026-12-10 -->
+<!-- build: v2.9.10 | sha256:328cbe783c4e7924 | 2026-12-10 -->
 </body></html>`;
   }
 
@@ -7558,7 +7565,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.9';
+  const VERSION = '2.9.10';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
