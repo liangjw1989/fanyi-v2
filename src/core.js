@@ -166,15 +166,22 @@
   function applyTranslation(ir, unit, translated) {
     const text = translated == null ? unit.text : translated;
     if (unit.kind === 'cell') {
-      for (const b of ir.blocks) {
-        if (b.type !== 'table' || b.id !== unit.tableId) continue;
-        const cell = b.rows[unit.row][unit.col];
-        cell.o = cell.text;
-        cell.text = text;
-        cell.translated = true;
-        return true;
-      }
-      return false;
+      const tb = findTable(ir, unit.tableId);
+      if (!tb) return false;
+      const cell = tb.rows[unit.row][unit.col];
+      const base = (cell.runs && cell.runs[0]) || {};
+      cell.o = cell.text;
+      cell.text = text;
+      /* 单元格可能同时带 runs（表格线通道产出的表格就是 text+runs）：
+       * 只改 text 不改 runs，渲染时仍会取 runs 里的原文，
+       * 表现为"表格里全是英文、正文却是中文"。 */
+      cell.runs = [{
+        t: text,
+        size: base.size, b: base.b, i: base.i, u: base.u,
+        sup: base.sup, sub: base.sub, color: base.color, font: base.font
+      }];
+      cell.translated = true;
+      return true;
     }
     if (unit.kind === 'caption') {
       const b = findBlock(ir, unit.blockId);
@@ -188,6 +195,22 @@
     b.runs = redistributeRuns(b.runs, text);
     b.translated = true;
     return true;
+  }
+
+  /* 按 id 找表格块（含分栏容器里的表格）：回填译文时必须能找到，
+   * 否则表格单元译文会被静默丢弃。 */
+  function findTable(ir, id) {
+    for (const b of ir.blocks || []) {
+      if (b.type === 'table' && b.id === id) return b;
+      if (b.type === 'container') {
+        for (const g of b.columns || []) {
+          for (const cb of g.blocks || []) {
+            if (cb.type === 'table' && cb.id === id) return cb;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   function findBlock(ir, id) {
