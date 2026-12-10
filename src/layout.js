@@ -1018,7 +1018,25 @@
         if (txt.length > maxCellLen) maxCellLen = txt.length;
       }
     }
-    if (totalCells && longCells / totalCells > 0.35) return null;
+
+    /* 强表格证据：列数固定（众数 ≥3 列）且绝大多数行都是这个列数。
+     * 综述类论文的表格（如 MDPI Table 1）单元格里就是长句子，会被下面
+     * 的"正文防误判"全部拒掉，结果整张表碎成上百个段落、看着像"只翻译了一半"。
+     * 而正文被拍平后每行通常只有 1~2 个片段，不会出现"稳定的 3 列以上"。
+     * 所以只要有稳定列结构，就按表格处理，只保留行数上限兜底。 */
+    let strongTable = false;
+    {
+      const hist = {};
+      for (const cells of rowsCells) hist[cells.length] = (hist[cells.length] || 0) + 1;
+      let modeK = 0, modeN = 0;
+      for (const k of Object.keys(hist)) {
+        const n = Number(k);
+        if (n >= 3 && hist[k] > modeN) { modeN = hist[k]; modeK = n; }
+      }
+      strongTable = modeK >= 3 && rowsCells.length >= 8 && modeN / rowsCells.length >= 0.8;
+    }
+
+    if (!strongTable && totalCells && longCells / totalCells > 0.35) return null;
 
     /* ------------------------------------------------------------------
      * 正文防误判：两栏页面的文字被拍平后，极易被当成"两列的表格"。
@@ -1029,7 +1047,7 @@
      *   · 行数过多（表格极少连续几十行，正文才会）
      * 宁可把表格当正文（少动原稿），也不要把正文当表格（整页被拆碎）。
      * ------------------------------------------------------------------ */
-    if (opts.strictProse !== false) {
+    if (opts.strictProse !== false && !strongTable) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
       if (maxCellLen > (opts.maxCellChars || 56)) return null;
       if (rows.length > (opts.maxTableRows || 80)) return null;

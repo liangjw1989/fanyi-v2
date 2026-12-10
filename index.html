@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.4
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.5
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -2003,7 +2003,25 @@
         if (txt.length > maxCellLen) maxCellLen = txt.length;
       }
     }
-    if (totalCells && longCells / totalCells > 0.35) return null;
+
+    /* 强表格证据：列数固定（众数 ≥3 列）且绝大多数行都是这个列数。
+     * 综述类论文的表格（如 MDPI Table 1）单元格里就是长句子，会被下面
+     * 的"正文防误判"全部拒掉，结果整张表碎成上百个段落、看着像"只翻译了一半"。
+     * 而正文被拍平后每行通常只有 1~2 个片段，不会出现"稳定的 3 列以上"。
+     * 所以只要有稳定列结构，就按表格处理，只保留行数上限兜底。 */
+    let strongTable = false;
+    {
+      const hist = {};
+      for (const cells of rowsCells) hist[cells.length] = (hist[cells.length] || 0) + 1;
+      let modeK = 0, modeN = 0;
+      for (const k of Object.keys(hist)) {
+        const n = Number(k);
+        if (n >= 3 && hist[k] > modeN) { modeN = hist[k]; modeK = n; }
+      }
+      strongTable = modeK >= 3 && rowsCells.length >= 8 && modeN / rowsCells.length >= 0.8;
+    }
+
+    if (!strongTable && totalCells && longCells / totalCells > 0.35) return null;
 
     /* ------------------------------------------------------------------
      * 正文防误判：两栏页面的文字被拍平后，极易被当成"两列的表格"。
@@ -2014,7 +2032,7 @@
      *   · 行数过多（表格极少连续几十行，正文才会）
      * 宁可把表格当正文（少动原稿），也不要把正文当表格（整页被拆碎）。
      * ------------------------------------------------------------------ */
-    if (opts.strictProse !== false) {
+    if (opts.strictProse !== false && !strongTable) {
       if (totalCells && sentenceCells / totalCells > 0.20) return null;
       if (maxCellLen > (opts.maxCellChars || 56)) return null;
       if (rows.length > (opts.maxTableRows || 80)) return null;
@@ -3211,6 +3229,9 @@
         const text = pick.map(i => i.str).join('').replace(/\s+/g, ' ').trim();
         const k = norm(text), kRaw = norm(rawText);
         if (k.length < 6 || !(repeated.has(k) || repeated.has(kRaw))) continue;
+        /* 页码（"2 of 30"、"第 2 页 / 共 36 页"、"Page 3 of 9"）归一化后只剩
+         * "# of #"，跨页完全"重复"，会被误当成页眉。要求至少一个 3 字以上的词。 */
+        if (!/[a-z\u4e00-\u9fff]{3,}/i.test(k)) continue;
         if (found.has(k)) continue;              // 同一个页眉只收一次（取第一次出现的原样）
         /* y 轴方向随页而定：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
          * 合成向量（带 pageHeight）是 y 轴向下。判"上半页"要跟着翻。 */
@@ -3680,13 +3701,24 @@
       }
     });
 
+    /* 页边距：上下按页高夹取（见 estimateMargins），左右再压一次上限。
+     * 不再用"分栏容器总宽反推左边距"——容器的两栏宽度不含栏间距，
+     * 反推出来的左边距会偏小（实测某双栏样本被压到 18pt），
+     * 而单纯夹个上限既能修掉 MDPI 那种 119pt 的离谱左边距，又不会动正常样本。 */
+    const margin = estimateMargins(pages);
+    if (pages[0]) {
+      const W = pages[0].width;
+      margin[0] = Math.max(18, Math.min(margin[0], Math.round(W * 0.14 * 10) / 10));
+      margin[2] = Math.max(12, Math.min(margin[2], Math.round(W * 0.14 * 10) / 10));
+    }
+
     const ir = core.newIR({
       source: 'pdf',
       fileName: opts.fileName || '',
       page: {
         width: pages[0] ? Math.round(pages[0].width * 100) / 100 : 595.28,
         height: pages[0] ? Math.round(pages[0].height * 100) / 100 : 841.89,
-        margin: estimateMargins(pages)
+        margin: margin
       },
       assets: assets
     });
@@ -3741,8 +3773,17 @@
       const bottomsFromGap = pages.map(pg => pg.height - g.before);
       bottom = Math.min(bottom, Math.min(...bottomsFromGap));
     }
-    const clamp = v => Math.max(18, Math.min(140, Math.round(v * 10) / 10));
-    return [clamp(q(lefts, 0.05)), clamp(top), clamp(q(rights, 0.05)), clamp(bottom)];
+    /* 上/下边距上限压到 9% 页高：MDPI 这类版式顶部有 logo 带 + "N of M" 页眉，
+     * 会把"最大留白"估成 120pt 以上，Word 里正文被顶到页面中间，看起来"格式全变了"。 */
+    const H = (pages[0] && pages[0].height) || 842;
+    const W = (pages[0] && pages[0].width) || 595;
+    const clamp = (v, max) => Math.max(18, Math.min(max, Math.round(v * 10) / 10));
+    return [
+      clamp(q(lefts, 0.05), W * 0.20),
+      clamp(top, H * 0.09),
+      clamp(q(rights, 0.05), W * 0.20),
+      clamp(bottom, H * 0.09)
+    ];
   }
 
   /**
@@ -4136,7 +4177,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.4 | sha256:38ef9bf9d3a2db46 | 2026-12-09 -->
+<!-- build: v2.9.5 | sha256:55d2ef21da4eeb89 | 2026-12-10 -->
 </body></html>`;
   }
 
@@ -7102,7 +7143,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.4';
+  const VERSION = '2.9.5';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、

@@ -259,6 +259,9 @@
         const text = pick.map(i => i.str).join('').replace(/\s+/g, ' ').trim();
         const k = norm(text), kRaw = norm(rawText);
         if (k.length < 6 || !(repeated.has(k) || repeated.has(kRaw))) continue;
+        /* 页码（"2 of 30"、"第 2 页 / 共 36 页"、"Page 3 of 9"）归一化后只剩
+         * "# of #"，跨页完全"重复"，会被误当成页眉。要求至少一个 3 字以上的词。 */
+        if (!/[a-z\u4e00-\u9fff]{3,}/i.test(k)) continue;
         if (found.has(k)) continue;              // 同一个页眉只收一次（取第一次出现的原样）
         /* y 轴方向随页而定：真实 pdf.js 的项是 y 轴向上（页顶 y 大），
          * 合成向量（带 pageHeight）是 y 轴向下。判"上半页"要跟着翻。 */
@@ -728,13 +731,24 @@
       }
     });
 
+    /* 页边距：上下按页高夹取（见 estimateMargins），左右再压一次上限。
+     * 不再用"分栏容器总宽反推左边距"——容器的两栏宽度不含栏间距，
+     * 反推出来的左边距会偏小（实测某双栏样本被压到 18pt），
+     * 而单纯夹个上限既能修掉 MDPI 那种 119pt 的离谱左边距，又不会动正常样本。 */
+    const margin = estimateMargins(pages);
+    if (pages[0]) {
+      const W = pages[0].width;
+      margin[0] = Math.max(18, Math.min(margin[0], Math.round(W * 0.14 * 10) / 10));
+      margin[2] = Math.max(12, Math.min(margin[2], Math.round(W * 0.14 * 10) / 10));
+    }
+
     const ir = core.newIR({
       source: 'pdf',
       fileName: opts.fileName || '',
       page: {
         width: pages[0] ? Math.round(pages[0].width * 100) / 100 : 595.28,
         height: pages[0] ? Math.round(pages[0].height * 100) / 100 : 841.89,
-        margin: estimateMargins(pages)
+        margin: margin
       },
       assets: assets
     });
@@ -789,8 +803,17 @@
       const bottomsFromGap = pages.map(pg => pg.height - g.before);
       bottom = Math.min(bottom, Math.min(...bottomsFromGap));
     }
-    const clamp = v => Math.max(18, Math.min(140, Math.round(v * 10) / 10));
-    return [clamp(q(lefts, 0.05)), clamp(top), clamp(q(rights, 0.05)), clamp(bottom)];
+    /* 上/下边距上限压到 9% 页高：MDPI 这类版式顶部有 logo 带 + "N of M" 页眉，
+     * 会把"最大留白"估成 120pt 以上，Word 里正文被顶到页面中间，看起来"格式全变了"。 */
+    const H = (pages[0] && pages[0].height) || 842;
+    const W = (pages[0] && pages[0].width) || 595;
+    const clamp = (v, max) => Math.max(18, Math.min(max, Math.round(v * 10) / 10));
+    return [
+      clamp(q(lefts, 0.05), W * 0.20),
+      clamp(top, H * 0.09),
+      clamp(q(rights, 0.05), W * 0.20),
+      clamp(bottom, H * 0.09)
+    ];
   }
 
   /**
