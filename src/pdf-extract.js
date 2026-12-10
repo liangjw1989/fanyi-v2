@@ -832,8 +832,10 @@
     const margin = estimateMargins(pages);
     if (pages[0]) {
       const W = pages[0].width;
-      margin[0] = Math.max(18, Math.min(margin[0], Math.round(W * 0.14 * 10) / 10));
-      margin[2] = Math.max(12, Math.min(margin[2], Math.round(W * 0.14 * 10) / 10));
+      /* 只留一个"别把文字挤出纸面"的粗上限（34%）：0.14 时代会把原文 165pt 的
+       * 左侧留白硬压到 83pt，导致"第 3 页起变通页"——那正是用户看到的问题。 */
+      margin[0] = Math.max(18, Math.min(margin[0], Math.round(W * 0.34 * 10) / 10));
+      margin[2] = Math.max(12, Math.min(margin[2], Math.round(W * 0.34 * 10) / 10));
     }
 
     const ir = core.newIR({
@@ -867,10 +869,18 @@
   }
 
   function estimateMargins(pages) {
+    const DBG_MARGIN = (typeof process !== 'undefined' && process.env && process.env.DBG_MARGIN);
     const lefts = [], rights = [], tops = [], bottoms = [], gaps = [];
+    /* 逐页的版心左/右边界。为什么要"逐页 + 取中位数"：
+     * 这本期刊正文页是"左侧很宽的单栏"（左 152pt / 右 88pt），而首页是
+     * "左窄栏 + 右宽栏"（左 52pt）。若把所有页混在一起取最小值，会被首页
+     * 的窄栏和页脚的小字拽到 35pt，Word 里正文就顶到纸边 —— 用户看到的
+     * "第 3 页起变成通页、不像原文左边宽"就是这个原因。 */
+    const pageLefts = [], pageRights = [];
     for (const pg of pages) {
       const H = pg.height || 842;
       const yUp = pg.yUp !== false;
+      let pl = Infinity, pr = Infinity;
       for (const it of pg.items) {
         /* 页眉页脚所在的两条页边带要排除，否则它们会把"右边距"算成 30pt */
         const dTop = yUp ? (H - it.y1) : it.y0;
@@ -878,7 +888,10 @@
         if (dTop < H * 0.05 || dBot < H * 0.04) continue;
         lefts.push(it.x0); rights.push(pg.width - it.x1);
         tops.push(dTop); bottoms.push(dBot);
+        if (it.x0 < pl) pl = it.x0;
+        if (pg.width - it.x1 < pr) pr = pg.width - it.x1;
       }
+      if (isFinite(pl) && pl > 0) { pageLefts.push(pl); pageRights.push(pr); }
       // 版面上下的大块留白比"5% 分位"更能代表真实页边距
       const lines = layout.groupLines(pg.items);
       for (const ln of lines) {
@@ -896,6 +909,12 @@
         if (g > medSize * 2.2) gaps.push({ gap: g, after: lines[i - 1].y1, before: lines[i].y0 });
       }
     }
+    const median = arr => {
+      if (!arr.length) return null;
+      const a = arr.slice().sort((x, y) => x - y);
+      const m = Math.floor(a.length / 2);
+      return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+    };
     const q = (arr, p) => {
       if (!arr.length) return 56.7;
       const a = arr.slice().sort((x, y) => x - y);
@@ -916,18 +935,47 @@
     const H = (pages[0] && pages[0].height) || 842;
     const W = (pages[0] && pages[0].width) || 595;
     const clamp = (v, max) => Math.max(18, Math.min(max, Math.round(v * 10) / 10));
-    /* 页边距 = 全文档内容的外框（左右取所有行的最小/最大）。
-     * 用分位数会偏：MDPI 首页有左窄栏、正文页没有，分位数落在两者之间，
-     * 结果 Word 版心比 PDF 窄一截（实测左边距被算成 83pt，实际 36pt）。
-     * 上下仍沿用上面的"最大纵向留白"估计（它对首行位置更准）。 */
-    const L = Math.min.apply(null, lefts.length ? lefts : [56.7]);
-    const R = Math.min.apply(null, rights.length ? rights : [56.7]);
+    /* 左右边距：用"行首 x 的众数"（按 5pt 分箱）—— 正文所有行几乎都从同一
+     * 个 x 开始，众数就是版心左边界。取最小值会被页脚小字/首页窄栏拽到纸边
+     * （实测 35pt，第 3 页起变成通页）；取中位数被首页与正文页各占一半拉中间
+     * （83pt）。众数对这两种干扰都免疫：本书正文页众数=152pt，与 PDF 一致。 */
+    const modeOf = arr => {
+      if (!arr.length) return null;
+      const bins = new Map();
+      for (const v of arr) { const k = Math.round(v / 5); bins.set(k, (bins.get(k) || 0) + 1); }
+      let bestK = null, bestN = 0;
+      for (const [k, n] of bins) if (n > bestN) { bestN = n; bestK = k; }
+      return bestN >= Math.max(3, arr.length * 0.2) ? bestK * 5 : null;
+    };
+    const lineLefts = pageLefts.concat(lefts);
+    const lineRights = pageRights.concat(rights);
+    /* 左边距取「众数」与「10% 分位数」中较小者：
+     *  - 众数：命中"正文所有行都从同一 x 开始"的常见情况（本样本 165pt 正好等于原文的 166pt）；
+     *  - 10% 分位：命中"首页带左侧窄栏、正文页不带"的版式（MDPI/Frontiers），
+     *    这时窄栏那几十行的 x 更小，取小者才不会把正文推到页面中间。
+     * 两者都失效时退回逐页最小的中位数。 */
+    const modeL = modeOf(lineLefts), qL = q(lineLefts, 0.10);
+    const modeR = modeOf(lineRights), qR = q(lineRights, 0.10);
+    const L = modeL != null && qL != null ? Math.min(modeL, qL)
+      : (modeL != null ? modeL : (qL != null ? qL
+        : (median(pageLefts) != null ? median(pageLefts) : Math.min.apply(null, lefts.length ? lefts : [56.7]))));
+    const R = modeR != null && qR != null ? Math.min(modeR, qR)
+      : (modeR != null ? modeR : (qR != null ? qR
+        : (median(pageRights) != null ? median(pageRights) : Math.min.apply(null, rights.length ? rights : [56.7]))));
     const T = (top != null && isFinite(top)) ? top : Math.min.apply(null, tops.length ? tops : [56.7]);
     const B = (bottom != null && isFinite(bottom)) ? bottom : Math.min.apply(null, bottoms.length ? bottoms : [56.7]);
+    if (typeof process !== 'undefined' && process.env && process.env.DBG_MARGIN) {
+      const bins = new Map();
+      for (const v of lineLefts) { const k = Math.round(v / 5); bins.set(k, (bins.get(k) || 0) + 1); }
+      const top5 = Array.from(bins.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
+      console.log('[margins] pages=' + pages.length + ' pageLefts=' + JSON.stringify(pageLefts.map(v => Math.round(v))) +
+        ' pageRights=' + JSON.stringify(pageRights.map(v => Math.round(v))) +
+        ' 左x众数候选=' + JSON.stringify(top5) + ' L=' + Math.round(L) + ' R=' + Math.round(R));
+    }
     return [
-      clamp(L, W * 0.22),
+      clamp(L, W * 0.34),
       clamp(T, H * 0.10),
-      clamp(R, W * 0.22),
+      clamp(R, W * 0.30),
       clamp(B, H * 0.10)
     ];
   }
