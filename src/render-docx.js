@@ -193,8 +193,12 @@
           if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
           runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
         });
+        /* 右制表位必须落在"正文右边界"上：position 是相对左页边距的偏移（twips）。
+         * 写死 9000 twips（=450pt）时，遇到左边距 165pt 的版式，tab 会跑到纸外，
+         * DOI 被裁掉半截（实测右边缘把 "…biomedicines140" 切断）。 */
+        const rightTabTw = Math.max(2000, Math.round((pageW - (m[0] || 0) - (m[2] || 0)) * 20));
         kids.push(new Paragraph({
-          tabStops: [{ type: TabStopType.RIGHT, position: 9000 }],
+          tabStops: [{ type: TabStopType.RIGHT, position: rightTabTw }],
           spacing: { before: 0, after: 0 },
           border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
           children: (typeof Tab === 'function')

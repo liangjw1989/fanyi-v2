@@ -620,6 +620,18 @@
      * 这是定位"阅读顺序错乱/句子被截断"问题的关键证据，
      * 之前没有保留，导致诊断报告里 pages 为空、无法定位问题。 */
     const pageMeta = [];
+    /* 这一页的内容是否"填满了版面"（见下方调用处的说明）。
+     * 必须定义在 forEach 之前——否则 const 的暂时性死区会抛
+     * "Cannot access 'pageFilled' before initialization"。 */
+    const pageFilled = (its, h) => {
+      let lo = Infinity, hi = -Infinity;
+      for (const it of its) {
+        if (it.y0 < lo) lo = it.y0;
+        if (it.y1 > hi) hi = it.y1;
+      }
+      if (!isFinite(lo) || !isFinite(hi)) return true;
+      return (hi - lo) >= h * 0.62;
+    };
     pages.forEach(function (pg, pageIdx) {
       if (!pg.items.length) {
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
@@ -702,7 +714,7 @@
         }
         parts.sort((a, b) => a.key - b.key);
         for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
-        if (pageIdx < pages.length - 1 && blocks.length) {
+        if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
           blocks.push({ id: core.uid('b'), type: 'pagebreak' });
         }
         return;
@@ -820,7 +832,7 @@
       });
       flushBand();
       // 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）
-      if (pageIdx < pages.length - 1 && blocks.length) {
+      if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
         blocks.push({ id: core.uid('b'), type: 'pagebreak' });
       }
     });

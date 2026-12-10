@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.10
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.11
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3613,6 +3613,18 @@
      * 这是定位"阅读顺序错乱/句子被截断"问题的关键证据，
      * 之前没有保留，导致诊断报告里 pages 为空、无法定位问题。 */
     const pageMeta = [];
+    /* 这一页的内容是否"填满了版面"（见下方调用处的说明）。
+     * 必须定义在 forEach 之前——否则 const 的暂时性死区会抛
+     * "Cannot access 'pageFilled' before initialization"。 */
+    const pageFilled = (its, h) => {
+      let lo = Infinity, hi = -Infinity;
+      for (const it of its) {
+        if (it.y0 < lo) lo = it.y0;
+        if (it.y1 > hi) hi = it.y1;
+      }
+      if (!isFinite(lo) || !isFinite(hi)) return true;
+      return (hi - lo) >= h * 0.62;
+    };
     pages.forEach(function (pg, pageIdx) {
       if (!pg.items.length) {
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
@@ -3695,7 +3707,7 @@
         }
         parts.sort((a, b) => a.key - b.key);
         for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
-        if (pageIdx < pages.length - 1 && blocks.length) {
+        if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
           blocks.push({ id: core.uid('b'), type: 'pagebreak' });
         }
         return;
@@ -3813,7 +3825,7 @@
       });
       flushBand();
       // 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）
-      if (pageIdx < pages.length - 1 && blocks.length) {
+      if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
         blocks.push({ id: core.uid('b'), type: 'pagebreak' });
       }
     });
@@ -4575,7 +4587,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.10 | sha256:328cbe783c4e7924 | 2026-12-10 -->
+<!-- build: v2.9.11 | sha256:010e9c498c5108f8 | 2026-12-10 -->
 </body></html>`;
   }
 
@@ -4938,8 +4950,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
           runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
         });
+        /* 右制表位必须落在"正文右边界"上：position 是相对左页边距的偏移（twips）。
+         * 写死 9000 twips（=450pt）时，遇到左边距 165pt 的版式，tab 会跑到纸外，
+         * DOI 被裁掉半截（实测右边缘把 "…biomedicines140" 切断）。 */
+        const rightTabTw = Math.max(2000, Math.round((pageW - (m[0] || 0) - (m[2] || 0)) * 20));
         kids.push(new Paragraph({
-          tabStops: [{ type: TabStopType.RIGHT, position: 9000 }],
+          tabStops: [{ type: TabStopType.RIGHT, position: rightTabTw }],
           spacing: { before: 0, after: 0 },
           border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
           children: (typeof Tab === 'function')
@@ -7565,7 +7581,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.10';
+  const VERSION = '2.9.11';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
