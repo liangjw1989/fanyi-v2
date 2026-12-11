@@ -224,6 +224,23 @@
    * "参考文献" 以及带编号的 "7. References"。 */
   const REF_HEAD_RE = /^\s*(?:\d+(\.\d+)*\.?\s*)?(?:references?|bibliography|literature\s+cited|works\s+cited|参考文献)\s*[:：]?\s*$/i;
 
+  /* 一条"参考文献条目"长什么样：以 [1] 开头、以 "姓, 名首字母." 开头、
+   * 或带 [CrossRef]/[PubMed] 这类标记、或"期刊 年份;卷:页"。
+   * 为什么要判内容而不是"从标题到文末一律跳过"：首页版式里 References 标题
+   * 可能被排在正文之前（侧栏/通栏错位），一旦置位就把**后面所有正文**（结论、
+   * 作者贡献、基金）都当参考文献跳过，用户看到的就是"第 16 页往后没翻译"。 */
+  function looksLikeReference(t) {
+    const s = String(t || '').trim();
+    if (!s) return true;
+    if (/^\[\d+\]/.test(s)) return true;
+    if (/^(?:\d+\.\s*)?[A-Z][A-Za-z\-'\u00c0-\u024f]+,\s*[A-Z]\./.test(s)) return true;
+    if (/\[(?:CrossRef|PubMed|PubMed Central|Google Scholar)\]/i.test(s)) return true;
+    if (/\b(?:19|20)\d{2}\s*[;,]\s*\d+\s*[,:]/.test(s)) return true;
+    /* 期刊"卷(期):页码"形态，如 2023;25(1):58-65. —— 中文条目也常见 */
+    if (/\d+\s*\(\s*\d+\s*\)\s*:\s*\d+/.test(s)) return true;
+    return false;
+  }
+
   function collectReferenceBlocks(ir) {
     const ids = new Set();
     let inRefs = false;
@@ -238,7 +255,9 @@
         }
         const t = blockText(b);
         if (!inRefs && REF_HEAD_RE.test(t)) { inRefs = true; ids.add(b.id); continue; }
-        if (inRefs) ids.add(b.id);
+        /* 进入参考文献区之后，只跳过"确实像条目"的块；结论、作者贡献、
+         * 基金声明这类正常段落照样翻译（否则整段英文留在译文里）。 */
+        if (inRefs && (looksLikeReference(t) || t.trim().length < 12)) ids.add(b.id);
       }
     };
     scan(ir && ir.blocks);
