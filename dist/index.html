@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.17
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.18
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -4807,7 +4807,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.17 | sha256:3bfee91a5ce92e74 | 2026-12-11 -->
+<!-- build: v2.9.18 | sha256:94d46e141124a6ee | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -7916,17 +7916,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.17';
+  const VERSION = '2.9.18';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
-  /* 输出格式：只保留真正好用的 4 种。
-   * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
-   * bilingual（左右分栏，长句会被挤断）、html（用户反馈"总是变成 html"）。
-   * 需要 HTML / 图片型 PDF 的，走「格式转换」页即可。 */
+  /* 输出格式：只保留 Word。
+   * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
+   * 已在 v2.9.18 移除下拉项；需要别的形态走「格式转换」页。
+   * 这里保留 docx 一个键，是为了兼容旧版本存在本地的选择值。 */
   const OUT_FMT = {
-    docx: 'Word（版式最完整·可编辑）',
-    'pdf-inplace': 'PDF 原位替换（版式完全一致·译文可选中）',
-    'bilingual-stack': '原文译文对照（上下排列）',
-    txt: '纯文本（只要译文）'
+    docx: 'Word（版式最完整·可编辑）'
   };
   /* 用户选择的中文字体（存在 IndexedDB 里，只选一次；不上传、不落盘到服务器）*/
   let fontBytes = null;
@@ -8108,12 +8105,11 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         status: 'pending', progress: 0, message: '',
         targetLang: DEPLOY_CONFIG.DEFAULT_TARGET || 'zh-CN',
         engine: DEPLOY_CONFIG.DEFAULT_ENGINE || 'tencent',
-        /* 默认输出格式：优先用 config.js 的 DEFAULT_OUT_FMT；
-           未配置时 PDF/DOCX 一律默认 Word —— Word 的版式还原最完整，
-           且可以直接编辑；想输出网页/对照随时在下拉框里改。 */
-        outFmt: DEPLOY_CONFIG.DEFAULT_OUT_FMT ||
-          ((ext === 'pdf' || ext === 'docx') ? 'docx'
-            : (ext === 'txt' || ext === 'md') ? 'txt' : 'docx')
+        /* 默认输出格式：只有 Word 一种（v2.9.18 起）。
+         * 旧版本可能存在本地的 txt/对照/原位替换，这里统一收敛到 docx，
+         * 否则下拉框里选中项会变成"空"（option 不存在）。 */
+        outFmt: (DEPLOY_CONFIG.DEFAULT_OUT_FMT && OUT_FMT[DEPLOY_CONFIG.DEFAULT_OUT_FMT])
+          ? DEPLOY_CONFIG.DEFAULT_OUT_FMT : 'docx'
       });
     }
     renderFiles();
@@ -9462,7 +9458,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   /* ==================== 格式转换 ==================== */
   let convertFiles = [];
   const convertInput = $('convertFileInput');
-  $('convertUpload').addEventListener('click', () => convertInput.click());
+  /* 不要再 addEventListener('click', () => convertInput.click())：
+   * <label for="convertFileInput"> 自身就会打开文件框，叠加 JS 会弹两次、
+   * 第二次把第一次取消 —— 用户看到的就是"点了没反应"。 */
   convertInput.addEventListener('change', e => {
     for (const f of e.target.files) {
       const ext = (f.name.split('.').pop() || '').toLowerCase();
