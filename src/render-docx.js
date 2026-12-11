@@ -302,7 +302,7 @@
        * 那些"通栏段落"落到另一节里，首页阅读顺序被打乱（实测：摘要续段跑到
        * 单位信息之后）。版心统一比侧栏那 130pt 的缩进更重要，所以这里默认关闭，
        * 保留容器自带的 left/right 供以后做"首页单独一版"的方案使用。 */
-      const USE_FRAME = false;
+      const USE_FRAME = true;
       const fp = (USE_FRAME && frame) ? frameProps(frame.left, frame.right) : null;
       if (fp) props.page = fp;                       // 把这一节的版心扩到容器自身范围
       if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }

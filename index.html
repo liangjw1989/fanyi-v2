@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.12
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.13
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3461,6 +3461,103 @@
     return out;
   }
 
+  /* -------------------------------------------------- 跨行断词修复（方案 B 之二） */
+
+  /** 这些"小词"出现在 xxx/yyy 前面时不能粘（否则把 "review and/or" 变成 "reviewand/or"） */
+  const SMALL_WORD = /^(and|or|of|to|in|on|at|by|for|the|a|an|as|is|be|we|it|its|his|her|our|their|this|that|these|those|with|from|into|via|per|vs|et|al|not|but|may|can|has|have|was|were|are|all|any|one|two|new|use|used)$/i;
+
+  /**
+   * 修"跨行被劈开的单词"。PDF 文字层在行尾把单词切断，有两种表现：
+   *   1) 带连字符：`sleep distur-bance/insomnia`（连字符是排版加的，不是原词）
+   *   2) 空格隔开：`sleep distur bance/insomnia`
+   * 判据不靠词典，靠**本文自证**：把全文档里"独立出现的词"（按空格切分、保留连字符）
+   * 收集成集合；若断开处的后半截从来不曾独立出现过（`bance` 从不单独出现），
+   * 就判定它是被切掉的碎片，把两截粘回去；反之（`analysis`、`coding`、`treatment`
+   * 都独立出现过）说明是真正的连字符复合词，原样保留。
+   */
+  function repairBrokenWords(t, vocab) {
+    let s = String(t || '');
+    if (!s) return s;
+    const known = b => vocab && vocab.has(b);
+    /* 1) 连字符（含 U+2010/U+2011）断词：两端任一侧曾在文中独立出现 → 是真复合词 */
+    s = s.replace(/([A-Za-z]{2,})[-\u2010\u2011]([a-z]{2,})/g, function (m, a, b) {
+      if (known(a) || known(b)) return m;           // meta-analysis / performance-enhancing 保留
+      if (!/^[a-z]{2,12}$/.test(b)) return m;
+      return a + b;                                 // distur-bance → disturbance
+    });
+    /* 2) 空格断词：仅当"前截和后半截都不曾在文档里独立出现过"才敢粘 */
+    s = s.replace(/\b([A-Za-z]{2,16})[ \u00a0]+([a-z]{2,12})(?=[/\s,.;:)])/g, function (m, a, b) {
+      if (known(a) || known(b)) return m;           // sleep|disturbance 这种真断行不动
+      if (SMALL_WORD.test(b) || SMALL_WORD.test(a)) return m;
+      return a + b;
+    });
+    return s;
+  }
+
+  /** 对整段做断词修复；一旦改动就收敛成单 run（碎片都在纯文本里，样式差异可忽略） */
+  function repairBrokenWordsInBlock(b, vocab) {
+    if (!b || b.type !== 'paragraph' || !b.runs || !b.runs.length) return;
+    const flat = core.normSpace(b.runs.map(r => (r && r.t) || '').join(''));
+    const fixed = repairBrokenWords(flat, vocab);
+    if (fixed === flat) return;
+    const first = b.runs[0] || {};
+    const keep = {};
+    ['b', 'i', 'u', 'strike', 'sup', 'sub', 'size', 'color', 'font'].forEach(k => { if (first[k] != null) keep[k] = first[k]; });
+    keep.t = fixed;
+    b.runs = [keep];
+  }
+
+  /** 全文档"独立出现过的词"集合：按空白切分，只留字母与连字符（连字符保留，
+   *  这样 `distur-bance` 贡献的是 `distur-bance` 整体，不会把 `bance` 记成真词） */
+  function buildVocab(pages) {
+    const set = new Set();
+    pages.forEach(p => (p.items || []).forEach(it => {
+      const s = String(it.str || '');
+      s.split(/[\s\u00a0]+/).forEach(w => {
+        const t = w.replace(/^[^A-Za-z]+|[^A-Za-z\u2010\u2011-]+$/g, '').toLowerCase();
+        if (t && t.length >= 3 && /^[a-z\u2010\u2011-]+$/.test(t)) set.add(t);
+      });
+    }));
+    return set;
+  }
+
+  /* -------------------------------------------------- 侧栏容器的"吸收"（方案 B 之三） */
+
+  /** 是不是"左窄右宽"的侧栏容器（期刊首页那种：左边元信息栏 + 右边正文栏） */
+  function isSidebarContainer(b, pageW) {
+    if (!b || b.type !== 'container' || !b.columns || b.columns.length < 2) return false;
+    const ws = b.columns.map(g => Number(g.width) || 0);
+    const mx = Math.max.apply(null, ws), mn = Math.min.apply(null, ws);
+    if (!(mn > 0) || mx / mn < 1.6) return false;
+    /* 贴纸边（左边距 < 页宽 25%）才算首页侧栏；正文页的双栏不吸收 */
+    return (Number(b.left) || 1e9) <= (pageW || 595) * 0.25;
+  }
+
+  /**
+   * 把侧栏容器之后的正文段"收回"它的最后一栏。
+   * 为什么必须收：容器自己是一个节，容器之后的段落会另起一节、按整页宽排，
+   * 于是首页正文变成"左边侧栏 + 右边窄栏 + 下面通页"，比不贴左还乱。
+   */
+  function absorbTrailingParagraphs(list, pageW) {
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (isSidebarContainer(b, pageW)) {
+        const last = b.columns[b.columns.length - 1];
+        let j = i + 1;
+        while (j < list.length && list[j] && list[j].type === 'paragraph') {
+          last.blocks = (last.blocks || []).concat([list[j]]);
+          j++;
+        }
+        out.push(b);
+        i = j - 1;
+        continue;
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
   /* -------------------------------------------------- 行块 → 表格（表格优先） */
 
   /** 表格标题行（"表 1 …" / "Table 1 …"）：合并碎片时遇到它就停下 */
@@ -3918,6 +4015,12 @@
      * 「睡眠障碍 ance/inso、轮班工作」。这里在 IR 层做最后一次拼接：上一段不是
      * 句末、下一段以英文小写字母（或 xxxx/ 这种碎片）开头 → 合成一段再翻译。 */
     ir.blocks = mergeContinuationParagraphs(ir.blocks);
+    /* 侧栏容器把它后面的正文段收进最后一栏（否则首页会出现"通页正文"） */
+    ir.blocks = absorbTrailingParagraphs(ir.blocks, (pages[0] && pages[0].width) || 595);
+    /* 合并之后再把"跨行劈开的单词"粘回去（distur-bance/insomnia → disturbance/insomnia），
+     * 这样译文不会再出现 "睡眠障碍 ance/inso" 这种半截英文。 */
+    const vocab = buildVocab(pages.map(pg => ({ items: pg.rawItems || pg.items || [] })));
+    ir.blocks.forEach(b => repairBrokenWordsInBlock(b, vocab));
     ir.pages = pageMeta;                 // 版式诊断用：每页的行与分栏
     while (ir.blocks.length && ir.blocks[ir.blocks.length - 1].type === 'pagebreak') ir.blocks.pop();
     ir.bodySize = bodySize;
@@ -4651,7 +4754,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.12 | sha256:f5d921310dd293ff | 2026-12-11 -->
+<!-- build: v2.9.13 | sha256:91efc86761420c75 | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -5123,7 +5226,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
        * 那些"通栏段落"落到另一节里，首页阅读顺序被打乱（实测：摘要续段跑到
        * 单位信息之后）。版心统一比侧栏那 130pt 的缩进更重要，所以这里默认关闭，
        * 保留容器自带的 left/right 供以后做"首页单独一版"的方案使用。 */
-      const USE_FRAME = false;
+      const USE_FRAME = true;
       const fp = (USE_FRAME && frame) ? frameProps(frame.left, frame.right) : null;
       if (fp) props.page = fp;                       // 把这一节的版心扩到容器自身范围
       if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }
@@ -7683,7 +7786,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.12';
+  const VERSION = '2.9.13';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
