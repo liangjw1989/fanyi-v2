@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.18
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.19
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -302,7 +302,7 @@
         ⚠️ 如无法选择文档，请点击右上角「…」→「在浏览器中打开」
       </div>
     </label>
-    <input type="file" id="translateFileInput" multiple accept=".pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg" style="display:none;">
+    <input type="file" id="translateFileInput" multiple accept=".pdf,.docx,.doc,.txt,.md,.markdown,.png,.jpg,.jpeg,.ppt,.pptx" style="display:none;">
     <div class="fmt-note">
       <b>保版式翻译流程：</b>解析原文件结构（段落 / 字号 / 对齐 / 缩进 / 表格 / 分栏）→ 只翻译文字、不重排结构 → 按原骨架重新生成文件。
       输出 <b>Word</b> 可 1:1 保留版式；输出 <b>PDF</b> 由浏览器打印生成，版式同样保留。
@@ -4807,7 +4807,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.18 | sha256:94d46e141124a6ee | 2026-12-11 -->
+<!-- build: v2.9.19 | sha256:419be4a9d9082a8b | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -7916,7 +7916,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.18';
+  const VERSION = '2.9.19';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
@@ -9465,7 +9465,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     for (const f of e.target.files) {
       const ext = (f.name.split('.').pop() || '').toLowerCase();
       if (['pdf', 'docx', 'txt', 'md', 'markdown', 'png', 'jpg', 'jpeg'].indexOf(ext) < 0) {
-        showToast('暂不支持：' + f.name, true); continue;
+        if (ext === 'doc') showToast('不支持旧版 .doc：请先用 Word/WPS 另存为 .docx 再上传', true);
+        else if (ext === 'ppt' || ext === 'pptx') showToast('不支持 PPT：请先在 WPS/Office 里「导出为 PDF」，再用本工具转换', true);
+        else showToast('暂不支持：' + f.name, true);
+        continue;
       }
       convertFiles.push({ id: Date.now() + Math.random(), file: f, name: f.name, ext: ext, status: 'pending', message: '' });
     }
