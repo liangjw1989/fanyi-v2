@@ -1027,7 +1027,14 @@
     /* 合并之后再把"跨行劈开的单词"粘回去（distur-bance/insomnia → disturbance/insomnia），
      * 这样译文不会再出现 "睡眠障碍 ance/inso" 这种半截英文。 */
     const vocab = buildVocab(pages.map(pg => ({ items: pg.rawItems || pg.items || [] })));
-    ir.blocks.forEach(b => repairBrokenWordsInBlock(b, vocab));
+    /* 注意要递归进容器：侧栏容器把正文段收进了 columns[].blocks，
+     * 只遍历顶层会漏掉整页正文（实测首页残留 "iety/depr" 就是这个原因）。 */
+    const walk = (list) => (list || []).forEach(b => {
+      if (!b) return;
+      if (b.type === 'container' && b.columns) b.columns.forEach(g => walk(g.blocks));
+      else repairBrokenWordsInBlock(b, vocab);
+    });
+    walk(ir.blocks);
     ir.pages = pageMeta;                 // 版式诊断用：每页的行与分栏
     while (ir.blocks.length && ir.blocks[ir.blocks.length - 1].type === 'pagebreak') ir.blocks.pop();
     ir.bodySize = bodySize;
