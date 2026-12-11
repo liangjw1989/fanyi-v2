@@ -54,7 +54,7 @@
       return runs.map(r => {
         const size = r.size || b.size || defSize || bodySize;
         return new TextRun({
-          text: (r.t == null ? '' : String(r.t)).replace(/\n/g, ' '),
+          text: stripOrphanLatin((r.t == null ? '' : String(r.t)).replace(/\n/g, ' ')),
           bold: !!r.b,
           italics: !!r.i,
           underline: r.u ? {} : undefined,
@@ -250,6 +250,14 @@
       }));
       return new Footer({ children: kids });
     };
+
+    /* 中文句子里残留的"半截英文"（PDF 换行把单词劈开时，模型往往只翻了两侧、
+     * 把中间的碎片原样留下，例如「焦虑 iety/depr 抑郁」）。这里做最后一道清理：
+     * 夹在中文与中文之间、只含拉丁字母和斜杠、长度 ≤14 的片段直接删掉。
+     * 只删"两侧都是中文"的，所以 DNA、miRNA、PDK-PDC 这类正常英文不受影响。 */
+    const stripOrphanLatin = (t) => String(t || '').replace(
+      /([\u4e00-\u9fff])\s?[A-Za-z]{1,10}\/[A-Za-z]{1,10}\s?([\u4e00-\u9fff])/g,
+      '$1$2');
 
     /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
      * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，

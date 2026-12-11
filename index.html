@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.14
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.15
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -4761,7 +4761,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.14 | sha256:4d28296dcc4cb013 | 2026-12-11 -->
+<!-- build: v2.9.15 | sha256:67a0c2ef6e49574a | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -4985,7 +4985,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       return runs.map(r => {
         const size = r.size || b.size || defSize || bodySize;
         return new TextRun({
-          text: (r.t == null ? '' : String(r.t)).replace(/\n/g, ' '),
+          text: stripOrphanLatin((r.t == null ? '' : String(r.t)).replace(/\n/g, ' ')),
           bold: !!r.b,
           italics: !!r.i,
           underline: r.u ? {} : undefined,
@@ -5181,6 +5181,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       }));
       return new Footer({ children: kids });
     };
+
+    /* 中文句子里残留的"半截英文"（PDF 换行把单词劈开时，模型往往只翻了两侧、
+     * 把中间的碎片原样留下，例如「焦虑 iety/depr 抑郁」）。这里做最后一道清理：
+     * 夹在中文与中文之间、只含拉丁字母和斜杠、长度 ≤14 的片段直接删掉。
+     * 只删"两侧都是中文"的，所以 DNA、miRNA、PDK-PDC 这类正常英文不受影响。 */
+    const stripOrphanLatin = (t) => String(t || '').replace(
+      /([\u4e00-\u9fff])\s?[A-Za-z]{1,10}\/[A-Za-z]{1,10}\s?([\u4e00-\u9fff])/g,
+      '$1$2');
 
     /* 各栏按"原 PDF 里各栏的实际宽度比例"还原。
      * 期刊首页经常是「左边窄元信息栏 + 右边宽正文栏」（Frontiers 约 3:7，
@@ -7793,7 +7801,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.14';
+  const VERSION = '2.9.15';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、
