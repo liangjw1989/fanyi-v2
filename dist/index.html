@@ -1,8 +1,8 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.15
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.16
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3364,9 +3364,49 @@
    * 把区域内的行合并成段落
    * @param {Array} lines layout.groupLines 的输出
    */
+  /** 把"同一高度上被大空隙隔开"的文字拆成两行。
+   *  期刊首页＝左窄栏（期刊名/收稿日期/许可信息）+ 右宽栏（标题/摘要），两栏文字
+   *  常常在同一基线上、中间只隔十几 pt。groupLines 只按 y 归并，于是
+   *  「Keywords: …species;」和侧栏的「Revised: 10 January 2026」被并成一行，
+   *  译出来就是「…活性氧；修订日期：2026 年 1 月 10 日 DNA 损伤」这种串行。
+   *  这里按水平空隙切断：空隙超过 3 个字宽就认为是两栏。 */
+  function splitLinesByGaps(lines) {
+    const out = [];
+    for (const ln of lines) {
+      const items = (ln.items || []).slice().sort((a, b) => a.x0 - b.x0);
+      if (items.length < 2) { out.push(ln); continue; }
+      const size = ln.size || 10;
+      const minGap = Math.max(size * 3, 12);
+      const parts = [];
+      let seg = [items[0]];
+      for (let i = 1; i < items.length; i++) {
+        const prevX = Math.max.apply(null, seg.map(it => it.x1));
+        if (items[i].x0 - prevX > minGap) { parts.push(seg); seg = [items[i]]; }
+        else seg.push(items[i]);
+      }
+      parts.push(seg);
+      if (parts.length <= 1) { out.push(ln); continue; }
+      for (const p of parts) {
+        out.push({
+          items: p,
+          y0: ln.y0, y1: ln.y1, size: ln.size,
+          x0: Math.min.apply(null, p.map(it => it.x0)),
+          x1: Math.max.apply(null, p.map(it => it.x1))
+        });
+      }
+    }
+    return out;
+  }
+
   function linesToParagraphs(lines) {
     const paras = [];
     let cur = null;
+    /* 本区域最左侧起点：用来判断"这一行是不是跑到侧栏去了"。
+     * 只看"左移"且左移到区域最左边附近的情况 —— 居中的行每行起点都不同，
+     * 不能用左右任一方向的跳变来判断（否则作者行会被拆成三行）。 */
+    let leftMost = Infinity;
+    for (const l of lines) for (const it of (l.items || [])) if (it.x0 < leftMost) leftMost = it.x0;
+    if (!isFinite(leftMost)) leftMost = 0;
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
       const text = core.normSpace(linesToDocText(ln.items));
@@ -3388,6 +3428,11 @@
         }
         // 首行缩进（空两格）本身是段落起点
         if (leftEdge - cur.leftEdge > ln.size * 0.6) newPara = true;
+        /* 起点大幅左移到区域最左边 → 跑进侧栏了（侧栏小字 vs 正文）。
+         * 真实故障：「Revised: 10 January 2026」被并进「Keywords: …」，
+         * 译出来是「…活性氧；修订日期：2026 年 1 月 10 日 DNA 损伤」；
+         * 「License MDPI, Basel, Switzerland.」被并进「1. Introduction」。 */
+        if (leftEdge < cur.leftEdge - ln.size * 4 && leftEdge < leftMost + ln.size * 12) newPara = true;
         // 字号突变（标题→正文）→ 新段落
         if (Math.abs(ln.size - cur.size) > Math.max(1.2, cur.size * 0.12)) newPara = true;
         /* "Keywords / Abstract / 摘要 / 关键词"这类标签行必须自成一段，
@@ -3952,7 +3997,7 @@
             if (block) regionBlocks.push(block);
             continue;
           }
-          const paras = linesToParagraphs(seg.lines);
+          const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
           for (const para of paras) {
             const b = paragraphToIR(para, bodySize, region);
             if (b) regionBlocks.push(b);
@@ -4015,8 +4060,9 @@
      * 「睡眠障碍 ance/inso、轮班工作」。这里在 IR 层做最后一次拼接：上一段不是
      * 句末、下一段以英文小写字母（或 xxxx/ 这种碎片）开头 → 合成一段再翻译。 */
     ir.blocks = mergeContinuationParagraphs(ir.blocks);
-    /* 侧栏容器把它后面的正文段收进最后一栏（否则首页会出现"通页正文"） */
-    ir.blocks = absorbTrailingParagraphs(ir.blocks, (pages[0] && pages[0].width) || 595);
+    /* 不要把这些段落收进侧栏容器：容器一变长就会跨页继续排双栏，
+     * 第 2 页于是出现"左边一窄栏单位信息 + 右边正文"的怪相（用户实测更糟）。
+     * 首页的左右并排改由 render-docx 用无边框表格实现，不会跨页。 */
     /* 合并之后再把"跨行劈开的单词"粘回去（distur-bance/insomnia → disturbance/insomnia），
      * 这样译文不会再出现 "睡眠障碍 ance/inso" 这种半截英文。 */
     const vocab = buildVocab(pages.map(pg => ({ items: pg.rawItems || pg.items || [] })));
@@ -4360,7 +4406,7 @@
           if (block) out.push(block);
           continue;
         }
-        const paras = linesToParagraphs(seg.lines);
+        const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
         for (const para of paras) {
           const b = paragraphToIR(para, bodySize, region);
           if (b) out.push(b);
@@ -4761,7 +4807,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.15 | sha256:67a0c2ef6e49574a | 2026-12-11 -->
+<!-- build: v2.9.16 | sha256:4a646a534002c35f | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -5277,6 +5323,53 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
          * 而不是被拍平成单栏（原做法会让"排版不像原文"）。
          * 用收集器栈来保证嵌套结构（表格/图片）也进到正确的节里。 */
         const cols = (b.columns || []).filter(g => g && (g.blocks || []).length);
+        /* 侧栏型容器（左窄右宽）改用「无边框 2 列表格」还原并排效果。
+         * 为什么不用 Word 分栏：分栏属于"节"，内容一长就会跨页继续排双栏，
+         * 第 2 页于是出现"左边一窄栏单位信息、右边正文"的怪相（用户实测）。
+         * 表格只在本页占一行，行内单元格不会跑到下一页去分栏。 */
+        const cw = cols.map(g => Number(g.width) || 0);
+        const cMax = Math.max.apply(null, cw.concat([0]));
+        const cMin = Math.min.apply(null, cw.concat([cMax || 1]));
+        /* 判据：容器左边界明显在正文版心左侧（贴纸边），且两栏宽度差 1.6 倍以上
+         * —— 这就是期刊首页那种"左侧元信息窄栏 + 右侧正文宽栏"。
+         * 正文里普通的双栏容器（宽度接近或没有 left/right）仍走 Word 分栏，
+         * 否则多栏长文会被塞进一个表格单元格里，跨不了页。 */
+        const isSidebar = cols.length >= 2 && cMin > 0 && cMax / cMin >= 1.6
+          && b.left != null && b.left < (m[0] || 0) - 20
+          && Table && TableRow && TableCell;
+        if (isSidebar) {
+          const NONE = { style: BorderStyle.NONE, size: 0, color: 'auto' };
+          /* 侧栏要"贴纸边"：正文版心左边距 165pt，而原文侧栏从 36pt 开始。
+           * 用负的表格缩进把它往左顶出去，表格总宽按"纸宽 - 两侧 6%"算，
+           * 这样首页才能像原文那样"窄栏 + 宽栏"而正文页仍保留宽左边距。 */
+          const edge = Math.max(12, Math.round(pageW * 0.06));
+          const bleed = Math.max(0, Math.round(((m[0] || 0) - edge) * TWIP_PER_PT));
+          const total = Math.max(2000, Math.round((pageW - edge - edge) * TWIP_PER_PT));
+          const sum = cw.reduce((a, x) => a + x, 0) || 1;
+          const cells = cols.map((g, gi) => {
+            const inner = [];
+            collectorStack.push(inner);
+            (g.blocks || []).forEach(cb => emit(cb));
+            collectorStack.pop();
+            return new TableCell({
+              width: { size: Math.max(900, Math.round(total * cw[gi] / sum)), type: WidthType.DXA },
+              borders: { top: NONE, bottom: NONE, left: NONE, right: NONE },
+              margins: { top: 0, bottom: 0, left: 0, right: 140 },
+              children: inner.length ? inner : [new Paragraph({ children: [new TextRun({ text: '' })] })]
+            });
+          });
+          const tblOpts = {
+            rows: [new TableRow({ children: cells, cantSplit: false })],
+            width: { size: total, type: WidthType.DXA },
+            borders: {
+              top: NONE, bottom: NONE, left: NONE, right: NONE,
+              insideHorizontal: NONE, insideVertical: NONE
+            }
+          };
+          if (bleed) tblOpts.indent = { size: -bleed, type: WidthType.DXA };
+          cur().push(new Table(tblOpts));
+          return;
+        }
         if (cols.length >= 2) {
           const inner = [];
           collectorStack.push(inner);
@@ -5357,7 +5450,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       }
       cur().push(paraOf(b, bodySize));
     };
-    for (const b of ir.blocks) emit(b);
+    /* 只有"首页那种左窄右宽"的容器才用表格并排（侧栏贴纸边、不跨页）。
+     * 正文里的双栏仍然用 Word 分栏（w:cols），否则多栏内容会挤在一个单元格里。 */
+    let topIndex = -1;
+    for (const b of ir.blocks) { topIndex++; emit(b); }
     if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '（空文档）' })] }));
 
     /**
@@ -7801,7 +7897,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.15';
+  const VERSION = '2.9.16';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、

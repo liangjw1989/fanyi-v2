@@ -346,6 +346,53 @@
          * 而不是被拍平成单栏（原做法会让"排版不像原文"）。
          * 用收集器栈来保证嵌套结构（表格/图片）也进到正确的节里。 */
         const cols = (b.columns || []).filter(g => g && (g.blocks || []).length);
+        /* 侧栏型容器（左窄右宽）改用「无边框 2 列表格」还原并排效果。
+         * 为什么不用 Word 分栏：分栏属于"节"，内容一长就会跨页继续排双栏，
+         * 第 2 页于是出现"左边一窄栏单位信息、右边正文"的怪相（用户实测）。
+         * 表格只在本页占一行，行内单元格不会跑到下一页去分栏。 */
+        const cw = cols.map(g => Number(g.width) || 0);
+        const cMax = Math.max.apply(null, cw.concat([0]));
+        const cMin = Math.min.apply(null, cw.concat([cMax || 1]));
+        /* 判据：容器左边界明显在正文版心左侧（贴纸边），且两栏宽度差 1.6 倍以上
+         * —— 这就是期刊首页那种"左侧元信息窄栏 + 右侧正文宽栏"。
+         * 正文里普通的双栏容器（宽度接近或没有 left/right）仍走 Word 分栏，
+         * 否则多栏长文会被塞进一个表格单元格里，跨不了页。 */
+        const isSidebar = cols.length >= 2 && cMin > 0 && cMax / cMin >= 1.6
+          && b.left != null && b.left < (m[0] || 0) - 20
+          && Table && TableRow && TableCell;
+        if (isSidebar) {
+          const NONE = { style: BorderStyle.NONE, size: 0, color: 'auto' };
+          /* 侧栏要"贴纸边"：正文版心左边距 165pt，而原文侧栏从 36pt 开始。
+           * 用负的表格缩进把它往左顶出去，表格总宽按"纸宽 - 两侧 6%"算，
+           * 这样首页才能像原文那样"窄栏 + 宽栏"而正文页仍保留宽左边距。 */
+          const edge = Math.max(12, Math.round(pageW * 0.06));
+          const bleed = Math.max(0, Math.round(((m[0] || 0) - edge) * TWIP_PER_PT));
+          const total = Math.max(2000, Math.round((pageW - edge - edge) * TWIP_PER_PT));
+          const sum = cw.reduce((a, x) => a + x, 0) || 1;
+          const cells = cols.map((g, gi) => {
+            const inner = [];
+            collectorStack.push(inner);
+            (g.blocks || []).forEach(cb => emit(cb));
+            collectorStack.pop();
+            return new TableCell({
+              width: { size: Math.max(900, Math.round(total * cw[gi] / sum)), type: WidthType.DXA },
+              borders: { top: NONE, bottom: NONE, left: NONE, right: NONE },
+              margins: { top: 0, bottom: 0, left: 0, right: 140 },
+              children: inner.length ? inner : [new Paragraph({ children: [new TextRun({ text: '' })] })]
+            });
+          });
+          const tblOpts = {
+            rows: [new TableRow({ children: cells, cantSplit: false })],
+            width: { size: total, type: WidthType.DXA },
+            borders: {
+              top: NONE, bottom: NONE, left: NONE, right: NONE,
+              insideHorizontal: NONE, insideVertical: NONE
+            }
+          };
+          if (bleed) tblOpts.indent = { size: -bleed, type: WidthType.DXA };
+          cur().push(new Table(tblOpts));
+          return;
+        }
         if (cols.length >= 2) {
           const inner = [];
           collectorStack.push(inner);
@@ -426,7 +473,10 @@
       }
       cur().push(paraOf(b, bodySize));
     };
-    for (const b of ir.blocks) emit(b);
+    /* 只有"首页那种左窄右宽"的容器才用表格并排（侧栏贴纸边、不跨页）。
+     * 正文里的双栏仍然用 Word 分栏（w:cols），否则多栏内容会挤在一个单元格里。 */
+    let topIndex = -1;
+    for (const b of ir.blocks) { topIndex++; emit(b); }
     if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '（空文档）' })] }));
 
     /**

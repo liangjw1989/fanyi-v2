@@ -371,9 +371,49 @@
    * 把区域内的行合并成段落
    * @param {Array} lines layout.groupLines 的输出
    */
+  /** 把"同一高度上被大空隙隔开"的文字拆成两行。
+   *  期刊首页＝左窄栏（期刊名/收稿日期/许可信息）+ 右宽栏（标题/摘要），两栏文字
+   *  常常在同一基线上、中间只隔十几 pt。groupLines 只按 y 归并，于是
+   *  「Keywords: …species;」和侧栏的「Revised: 10 January 2026」被并成一行，
+   *  译出来就是「…活性氧；修订日期：2026 年 1 月 10 日 DNA 损伤」这种串行。
+   *  这里按水平空隙切断：空隙超过 3 个字宽就认为是两栏。 */
+  function splitLinesByGaps(lines) {
+    const out = [];
+    for (const ln of lines) {
+      const items = (ln.items || []).slice().sort((a, b) => a.x0 - b.x0);
+      if (items.length < 2) { out.push(ln); continue; }
+      const size = ln.size || 10;
+      const minGap = Math.max(size * 3, 12);
+      const parts = [];
+      let seg = [items[0]];
+      for (let i = 1; i < items.length; i++) {
+        const prevX = Math.max.apply(null, seg.map(it => it.x1));
+        if (items[i].x0 - prevX > minGap) { parts.push(seg); seg = [items[i]]; }
+        else seg.push(items[i]);
+      }
+      parts.push(seg);
+      if (parts.length <= 1) { out.push(ln); continue; }
+      for (const p of parts) {
+        out.push({
+          items: p,
+          y0: ln.y0, y1: ln.y1, size: ln.size,
+          x0: Math.min.apply(null, p.map(it => it.x0)),
+          x1: Math.max.apply(null, p.map(it => it.x1))
+        });
+      }
+    }
+    return out;
+  }
+
   function linesToParagraphs(lines) {
     const paras = [];
     let cur = null;
+    /* 本区域最左侧起点：用来判断"这一行是不是跑到侧栏去了"。
+     * 只看"左移"且左移到区域最左边附近的情况 —— 居中的行每行起点都不同，
+     * 不能用左右任一方向的跳变来判断（否则作者行会被拆成三行）。 */
+    let leftMost = Infinity;
+    for (const l of lines) for (const it of (l.items || [])) if (it.x0 < leftMost) leftMost = it.x0;
+    if (!isFinite(leftMost)) leftMost = 0;
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
       const text = core.normSpace(linesToDocText(ln.items));
@@ -395,6 +435,11 @@
         }
         // 首行缩进（空两格）本身是段落起点
         if (leftEdge - cur.leftEdge > ln.size * 0.6) newPara = true;
+        /* 起点大幅左移到区域最左边 → 跑进侧栏了（侧栏小字 vs 正文）。
+         * 真实故障：「Revised: 10 January 2026」被并进「Keywords: …」，
+         * 译出来是「…活性氧；修订日期：2026 年 1 月 10 日 DNA 损伤」；
+         * 「License MDPI, Basel, Switzerland.」被并进「1. Introduction」。 */
+        if (leftEdge < cur.leftEdge - ln.size * 4 && leftEdge < leftMost + ln.size * 12) newPara = true;
         // 字号突变（标题→正文）→ 新段落
         if (Math.abs(ln.size - cur.size) > Math.max(1.2, cur.size * 0.12)) newPara = true;
         /* "Keywords / Abstract / 摘要 / 关键词"这类标签行必须自成一段，
@@ -959,7 +1004,7 @@
             if (block) regionBlocks.push(block);
             continue;
           }
-          const paras = linesToParagraphs(seg.lines);
+          const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
           for (const para of paras) {
             const b = paragraphToIR(para, bodySize, region);
             if (b) regionBlocks.push(b);
@@ -1022,8 +1067,9 @@
      * 「睡眠障碍 ance/inso、轮班工作」。这里在 IR 层做最后一次拼接：上一段不是
      * 句末、下一段以英文小写字母（或 xxxx/ 这种碎片）开头 → 合成一段再翻译。 */
     ir.blocks = mergeContinuationParagraphs(ir.blocks);
-    /* 侧栏容器把它后面的正文段收进最后一栏（否则首页会出现"通页正文"） */
-    ir.blocks = absorbTrailingParagraphs(ir.blocks, (pages[0] && pages[0].width) || 595);
+    /* 不要把这些段落收进侧栏容器：容器一变长就会跨页继续排双栏，
+     * 第 2 页于是出现"左边一窄栏单位信息 + 右边正文"的怪相（用户实测更糟）。
+     * 首页的左右并排改由 render-docx 用无边框表格实现，不会跨页。 */
     /* 合并之后再把"跨行劈开的单词"粘回去（distur-bance/insomnia → disturbance/insomnia），
      * 这样译文不会再出现 "睡眠障碍 ance/inso" 这种半截英文。 */
     const vocab = buildVocab(pages.map(pg => ({ items: pg.rawItems || pg.items || [] })));
@@ -1367,7 +1413,7 @@
           if (block) out.push(block);
           continue;
         }
-        const paras = linesToParagraphs(seg.lines);
+        const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
         for (const para of paras) {
           const b = paragraphToIR(para, bodySize, region);
           if (b) out.push(b);
