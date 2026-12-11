@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.11
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.12
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -3411,6 +3411,56 @@
     }
   }
 
+  /* -------------------------------------------------- 段落续接（方案 B） */
+
+  /** 段落结尾是不是"说完了"（句号/问号/叹号/分号/冒号/右括号）。
+   *  注意：顿号「、」和逗号「，,」**不算**句末 —— 它们后面接的一定是同一句的
+   *  延续，算成句末会把 "…distur" 和 "bance/insomnia…" 拆在两段里，
+   *  后半截永远翻不出来（真实故障：译文里留着 "ance/inso"）。 */
+  function endsSentence(t) {
+    return /[.?!。！？;；:：]\s*[)）」』”"']?\s*$/.test(String(t || '').trim());
+  }
+
+  /** 下一段开头像不像"上一段没说完"：英文小写开头，或 xxx/yyy 这种断词碎片 */
+  function looksContinuation(t) {
+    const s = String(t || '').trim();
+    if (!s) return false;
+    if (/^[a-z]/.test(s)) return true;
+    if (/^[a-z]{1,10}\/[a-z]/.test(s)) return true;
+    return false;
+  }
+
+  function textOfBlock(b) {
+    if (!b || b.type !== 'paragraph') return '';
+    if (typeof core.runsToText === 'function') return core.normSpace(core.runsToText(b.runs || []));
+    return core.normSpace((b.runs || []).map(r => r && r.t || '').join(''));
+  }
+
+  /**
+   * 把"上一段没说完 + 下一段像续行"的两段并成一段（就地改写 blocks）。
+   * 只处理相邻的两个 paragraph，遇到表格/图片/分页/容器一律停手，
+   * 避免把正文和标题、表格标题粘在一起。
+   */
+  function mergeContinuationParagraphs(list) {
+    const out = [];
+    for (const b of list) {
+      const prev = out.length ? out[out.length - 1] : null;
+      if (prev && prev.type === 'paragraph' && b && b.type === 'paragraph' &&
+          !prev._sealed && prev.runs && b.runs &&
+          (prev.size || 0) === (b.size || 0)) {
+        const pt = textOfBlock(prev), bt = textOfBlock(b);
+        if (pt && bt && !endsSentence(pt) && looksContinuation(bt)) {
+          /* 行内样式跟着原段走：续段只是同一句的后半截，样式差异可忽略 */
+          prev.runs = [{ t: core.smartJoin([pt, bt]) }];
+          prev.size = Math.max(prev.size || 0, b.size || 0) || prev.size;
+          continue;
+        }
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
   /* -------------------------------------------------- 行块 → 表格（表格优先） */
 
   /** 表格标题行（"表 1 …" / "Table 1 …"）：合并碎片时遇到它就停下 */
@@ -3776,7 +3826,9 @@
           const groups = tidyGroups(pendingBand.groups);
           if (!groups.length) { pendingBand = null; return; }
           if (groups.length === 1) blocks.push(...groups[0].blocks);
-          else blocks.push({ id: core.uid('c'), type: 'container', columns: groups });
+          else blocks.push({ id: core.uid('c'), type: 'container', columns: groups,
+            left: Math.round((pendingBand.x0 || 0) * 10) / 10,
+            right: Math.round((pendingBand.x1 || 0) * 10) / 10 });
         }
         pendingBand = null;
       };
@@ -3820,7 +3872,11 @@
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
           return;
         }
-        if (!pendingBand) pendingBand = { groups: [] };
+        if (!pendingBand) pendingBand = { groups: [], x0: span.x0, x1: span.x1 };
+        else {
+          pendingBand.x0 = Math.min(pendingBand.x0, span.x0);
+          pendingBand.x1 = Math.max(pendingBand.x1, span.x1);
+        }
         pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
       flushBand();
@@ -3854,6 +3910,14 @@
       assets: assets
     });
     ir.blocks = blocks;
+    /* 合并"被硬拆开的续段"（方案 B 的核心）。
+     * PDF 的文字是按行排的，一行结束不代表一段结束；旧逻辑虽然会往下接行，
+     * 但遇到"缩进变化/栏边界/字号抖动"就会另起一段，于是英文单词被切成两半：
+     *   …disturb ｜ ance/insomnia, shift work…
+     * 后半段因为以低字母开头、翻译时被整段当成"零碎词"保留原文，读者看到的就是
+     * 「睡眠障碍 ance/inso、轮班工作」。这里在 IR 层做最后一次拼接：上一段不是
+     * 句末、下一段以英文小写字母（或 xxxx/ 这种碎片）开头 → 合成一段再翻译。 */
+    ir.blocks = mergeContinuationParagraphs(ir.blocks);
     ir.pages = pageMeta;                 // 版式诊断用：每页的行与分栏
     while (ir.blocks.length && ir.blocks[ir.blocks.length - 1].type === 'pagebreak') ir.blocks.pop();
     ir.bodySize = bodySize;
@@ -4587,7 +4651,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.11 | sha256:010e9c498c5108f8 | 2026-12-10 -->
+<!-- build: v2.9.12 | sha256:f5d921310dd293ff | 2026-12-11 -->
 </body></html>`;
   }
 
@@ -4915,12 +4979,42 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
       }
     };
+    /* 期刊首页常有一块"贴纸边的窄侧栏"（MDPI 的 Review/Copyright、Frontiers 的
+     * EDITED BY…），它的左缘比正文版心更靠左。如果把这个分栏容器放进"正文版心"
+     * 里，整条侧栏就被往右推了 130pt（用户看到：首页的"综述"跟着正文一起缩进）。
+     * 解法：给这种容器单独指定节的左右页边距，等于把整节版心扩到容器自身的范围。 */
+    const frameProps = (left, right) => {
+      if (left == null || right == null) return null;
+      if (!(left < m[0] - 6)) return null;                 // 不比正文更靠左就不用改
+      if (right > pageW - 6) return null;
+      return {
+        size: pageProps.size,
+        margin: {
+          top: Math.round(m[1] * TWIP_PER_PT), bottom: Math.round(m[3] * TWIP_PER_PT),
+          left: Math.round(Math.max(6, left) * TWIP_PER_PT),
+          right: Math.round(Math.max(6, pageW - right) * TWIP_PER_PT)
+        }
+      };
+    };
     /* 页眉/页脚：PDF 的页眉横线、期刊跑页、页码属于"版面装饰"，
      * 在文字层里没有结构，还原不到正文里；但它们的**文字**是跨页重复出现的，
      * 能认出来（pdf-extract 的 collectHeaderFooter），于是放进真正的 Word 页眉，
      * 并在页眉下沿画一条分隔线（模仿期刊页眉横线），页脚放自动页码。 */
     const hf = (opts.keepHeaderFooter === false) ? { header: [], footer: [] }
       : ((ir.meta && ir.meta.headerFooter) || { header: [], footer: [] });
+
+    /* 页眉页脚的横线要"通页"（原文从纸左约 36pt 画到纸右约 560pt），
+     * 但 Word 的页眉/页脚段落默认只占"正文版心"宽度。于是给这两类段落加**负缩进**，
+     * 把它们的段落盒撑到纸边；右制表位也按纸宽位置算。
+     * 这两个是独立的 header/footer story，**不会挤动正文**（正文版心仍由 pageProps
+     * 的 margin 决定），变化的只有引文/DOI/页码这些字本身的水平位置 —— 而按原文
+     * 它们本来就贴在纸边，所以这正是要的效果。 */
+    const edge = Math.max(12, Math.round(pageW * 0.06));
+    const bleedL = Math.max(0, Math.round(((m[0] || 0) - edge) * TWIP_PER_PT));
+    const bleedR = Math.max(0, Math.round(((m[2] || 0) - edge) * TWIP_PER_PT));
+    const hfIndent = { left: -bleedL, right: -bleedR };
+    /* 右制表位：从"左页边距"量起，落在纸右边（负缩进之后段落盒右边界） */
+    const rightTabTw = Math.max(2000, Math.round((pageW - edge - (m[0] || 0)) * TWIP_PER_PT));
 
     const makeHeader = () => {
       const lines = (hf.header || []).slice(0, 3);
@@ -4929,6 +5023,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         children: lines.map((t, i) => new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { after: 0 },
+          indent: hfIndent,
           border: (i === lines.length - 1)
             ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 1 } }
             : undefined,
@@ -4950,13 +5045,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
           runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
         });
-        /* 右制表位必须落在"正文右边界"上：position 是相对左页边距的偏移（twips）。
-         * 写死 9000 twips（=450pt）时，遇到左边距 165pt 的版式，tab 会跑到纸外，
-         * DOI 被裁掉半截（实测右边缘把 "…biomedicines140" 切断）。 */
-        const rightTabTw = Math.max(2000, Math.round((pageW - (m[0] || 0) - (m[2] || 0)) * 20));
+        /* 右制表位要落在"纸右边"（配合 hfIndent 的负缩进）：
+         * 原来写死 9000 twips 或按正文宽度算，DOI 会被裁掉半截。 */
         kids.push(new Paragraph({
           tabStops: [{ type: TabStopType.RIGHT, position: rightTabTw }],
           spacing: { before: 0, after: 0 },
+          indent: hfIndent,
           border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
           children: (typeof Tab === 'function')
             ? runs
@@ -4966,6 +5060,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       kids.push(new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { before: lines.length ? 60 : 0, after: 0 },
+        indent: hfIndent,
         children: [
           new TextRun({ text: '第 ', size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ children: [PageNumber.CURRENT], size: Math.round(9 * 2), color: '666666' }),
@@ -5022,8 +5117,15 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
      * 第 2 页整页空白）。改成"下一节从新页开始"，分页位置精确且不产生空页。 */
     let nextPagePending = false;
     /* 统一出口：把"节内容 + 页眉页脚"组装成 docx 的 section 对象 */
-    const mkSection = (cols, kids, weights) => {
+    const mkSection = (cols, kids, weights, frame) => {
       const props = sectionProps(cols, weights);
+      /* 注意：把首页侧栏那种"贴纸边"的容器单独设成更宽的版心，会让它后面
+       * 那些"通栏段落"落到另一节里，首页阅读顺序被打乱（实测：摘要续段跑到
+       * 单位信息之后）。版心统一比侧栏那 130pt 的缩进更重要，所以这里默认关闭，
+       * 保留容器自带的 left/right 供以后做"首页单独一版"的方案使用。 */
+      const USE_FRAME = false;
+      const fp = (USE_FRAME && frame) ? frameProps(frame.left, frame.right) : null;
+      if (fp) props.page = fp;                       // 把这一节的版心扩到容器自身范围
       if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }
       const sec = { properties: props, children: kids };
       if (props.headers) { sec.headers = props.headers; delete props.headers; }
@@ -5072,7 +5174,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           collectorStack.pop();
           if (inner.length) {
             flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
-            sections.push(mkSection(cols.length, inner, cols.map(g => g.width)));
+            sections.push(mkSection(cols.length, inner, cols.map(g => g.width), { left: b.left, right: b.right }));
           }
           return;
         }
@@ -7581,7 +7683,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.11';
+  const VERSION = '2.9.12';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留真正好用的 4 种。
    * 已删除：pdf-overlay（图片型 · 不可选中 · 体积大）、pdf（打印，与 Word 重复）、

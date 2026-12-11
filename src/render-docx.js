@@ -158,12 +158,42 @@
         bottom: Math.round(m[3] * TWIP_PER_PT), left: Math.round(m[0] * TWIP_PER_PT)
       }
     };
+    /* 期刊首页常有一块"贴纸边的窄侧栏"（MDPI 的 Review/Copyright、Frontiers 的
+     * EDITED BY…），它的左缘比正文版心更靠左。如果把这个分栏容器放进"正文版心"
+     * 里，整条侧栏就被往右推了 130pt（用户看到：首页的"综述"跟着正文一起缩进）。
+     * 解法：给这种容器单独指定节的左右页边距，等于把整节版心扩到容器自身的范围。 */
+    const frameProps = (left, right) => {
+      if (left == null || right == null) return null;
+      if (!(left < m[0] - 6)) return null;                 // 不比正文更靠左就不用改
+      if (right > pageW - 6) return null;
+      return {
+        size: pageProps.size,
+        margin: {
+          top: Math.round(m[1] * TWIP_PER_PT), bottom: Math.round(m[3] * TWIP_PER_PT),
+          left: Math.round(Math.max(6, left) * TWIP_PER_PT),
+          right: Math.round(Math.max(6, pageW - right) * TWIP_PER_PT)
+        }
+      };
+    };
     /* 页眉/页脚：PDF 的页眉横线、期刊跑页、页码属于"版面装饰"，
      * 在文字层里没有结构，还原不到正文里；但它们的**文字**是跨页重复出现的，
      * 能认出来（pdf-extract 的 collectHeaderFooter），于是放进真正的 Word 页眉，
      * 并在页眉下沿画一条分隔线（模仿期刊页眉横线），页脚放自动页码。 */
     const hf = (opts.keepHeaderFooter === false) ? { header: [], footer: [] }
       : ((ir.meta && ir.meta.headerFooter) || { header: [], footer: [] });
+
+    /* 页眉页脚的横线要"通页"（原文从纸左约 36pt 画到纸右约 560pt），
+     * 但 Word 的页眉/页脚段落默认只占"正文版心"宽度。于是给这两类段落加**负缩进**，
+     * 把它们的段落盒撑到纸边；右制表位也按纸宽位置算。
+     * 这两个是独立的 header/footer story，**不会挤动正文**（正文版心仍由 pageProps
+     * 的 margin 决定），变化的只有引文/DOI/页码这些字本身的水平位置 —— 而按原文
+     * 它们本来就贴在纸边，所以这正是要的效果。 */
+    const edge = Math.max(12, Math.round(pageW * 0.06));
+    const bleedL = Math.max(0, Math.round(((m[0] || 0) - edge) * TWIP_PER_PT));
+    const bleedR = Math.max(0, Math.round(((m[2] || 0) - edge) * TWIP_PER_PT));
+    const hfIndent = { left: -bleedL, right: -bleedR };
+    /* 右制表位：从"左页边距"量起，落在纸右边（负缩进之后段落盒右边界） */
+    const rightTabTw = Math.max(2000, Math.round((pageW - edge - (m[0] || 0)) * TWIP_PER_PT));
 
     const makeHeader = () => {
       const lines = (hf.header || []).slice(0, 3);
@@ -172,6 +202,7 @@
         children: lines.map((t, i) => new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { after: 0 },
+          indent: hfIndent,
           border: (i === lines.length - 1)
             ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 1 } }
             : undefined,
@@ -193,13 +224,12 @@
           if (i) runs.push(new TextRun({ children: [new Tab()], size: Math.round(8 * 2) }));
           runs.push(new TextRun({ text: t, size: Math.round(8 * 2), color: '666666' }));
         });
-        /* 右制表位必须落在"正文右边界"上：position 是相对左页边距的偏移（twips）。
-         * 写死 9000 twips（=450pt）时，遇到左边距 165pt 的版式，tab 会跑到纸外，
-         * DOI 被裁掉半截（实测右边缘把 "…biomedicines140" 切断）。 */
-        const rightTabTw = Math.max(2000, Math.round((pageW - (m[0] || 0) - (m[2] || 0)) * 20));
+        /* 右制表位要落在"纸右边"（配合 hfIndent 的负缩进）：
+         * 原来写死 9000 twips 或按正文宽度算，DOI 会被裁掉半截。 */
         kids.push(new Paragraph({
           tabStops: [{ type: TabStopType.RIGHT, position: rightTabTw }],
           spacing: { before: 0, after: 0 },
+          indent: hfIndent,
           border: { top: { style: BorderStyle.SINGLE, size: 6, color: '808080', space: 4 } },
           children: (typeof Tab === 'function')
             ? runs
@@ -209,6 +239,7 @@
       kids.push(new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { before: lines.length ? 60 : 0, after: 0 },
+        indent: hfIndent,
         children: [
           new TextRun({ text: '第 ', size: Math.round(9 * 2), color: '666666' }),
           new TextRun({ children: [PageNumber.CURRENT], size: Math.round(9 * 2), color: '666666' }),
@@ -265,8 +296,15 @@
      * 第 2 页整页空白）。改成"下一节从新页开始"，分页位置精确且不产生空页。 */
     let nextPagePending = false;
     /* 统一出口：把"节内容 + 页眉页脚"组装成 docx 的 section 对象 */
-    const mkSection = (cols, kids, weights) => {
+    const mkSection = (cols, kids, weights, frame) => {
       const props = sectionProps(cols, weights);
+      /* 注意：把首页侧栏那种"贴纸边"的容器单独设成更宽的版心，会让它后面
+       * 那些"通栏段落"落到另一节里，首页阅读顺序被打乱（实测：摘要续段跑到
+       * 单位信息之后）。版心统一比侧栏那 130pt 的缩进更重要，所以这里默认关闭，
+       * 保留容器自带的 left/right 供以后做"首页单独一版"的方案使用。 */
+      const USE_FRAME = false;
+      const fp = (USE_FRAME && frame) ? frameProps(frame.left, frame.right) : null;
+      if (fp) props.page = fp;                       // 把这一节的版心扩到容器自身范围
       if (nextPagePending) { props.type = 'nextPage'; nextPagePending = false; }
       const sec = { properties: props, children: kids };
       if (props.headers) { sec.headers = props.headers; delete props.headers; }
@@ -315,7 +353,7 @@
           collectorStack.pop();
           if (inner.length) {
             flushSection(0);                 // 容器之前的内容先收进上一节（保证文档顺序）
-            sections.push(mkSection(cols.length, inner, cols.map(g => g.width)));
+            sections.push(mkSection(cols.length, inner, cols.map(g => g.width), { left: b.left, right: b.right }));
           }
           return;
         }

@@ -418,6 +418,56 @@
     }
   }
 
+  /* -------------------------------------------------- 段落续接（方案 B） */
+
+  /** 段落结尾是不是"说完了"（句号/问号/叹号/分号/冒号/右括号）。
+   *  注意：顿号「、」和逗号「，,」**不算**句末 —— 它们后面接的一定是同一句的
+   *  延续，算成句末会把 "…distur" 和 "bance/insomnia…" 拆在两段里，
+   *  后半截永远翻不出来（真实故障：译文里留着 "ance/inso"）。 */
+  function endsSentence(t) {
+    return /[.?!。！？;；:：]\s*[)）」』”"']?\s*$/.test(String(t || '').trim());
+  }
+
+  /** 下一段开头像不像"上一段没说完"：英文小写开头，或 xxx/yyy 这种断词碎片 */
+  function looksContinuation(t) {
+    const s = String(t || '').trim();
+    if (!s) return false;
+    if (/^[a-z]/.test(s)) return true;
+    if (/^[a-z]{1,10}\/[a-z]/.test(s)) return true;
+    return false;
+  }
+
+  function textOfBlock(b) {
+    if (!b || b.type !== 'paragraph') return '';
+    if (typeof core.runsToText === 'function') return core.normSpace(core.runsToText(b.runs || []));
+    return core.normSpace((b.runs || []).map(r => r && r.t || '').join(''));
+  }
+
+  /**
+   * 把"上一段没说完 + 下一段像续行"的两段并成一段（就地改写 blocks）。
+   * 只处理相邻的两个 paragraph，遇到表格/图片/分页/容器一律停手，
+   * 避免把正文和标题、表格标题粘在一起。
+   */
+  function mergeContinuationParagraphs(list) {
+    const out = [];
+    for (const b of list) {
+      const prev = out.length ? out[out.length - 1] : null;
+      if (prev && prev.type === 'paragraph' && b && b.type === 'paragraph' &&
+          !prev._sealed && prev.runs && b.runs &&
+          (prev.size || 0) === (b.size || 0)) {
+        const pt = textOfBlock(prev), bt = textOfBlock(b);
+        if (pt && bt && !endsSentence(pt) && looksContinuation(bt)) {
+          /* 行内样式跟着原段走：续段只是同一句的后半截，样式差异可忽略 */
+          prev.runs = [{ t: core.smartJoin([pt, bt]) }];
+          prev.size = Math.max(prev.size || 0, b.size || 0) || prev.size;
+          continue;
+        }
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
   /* -------------------------------------------------- 行块 → 表格（表格优先） */
 
   /** 表格标题行（"表 1 …" / "Table 1 …"）：合并碎片时遇到它就停下 */
@@ -783,7 +833,9 @@
           const groups = tidyGroups(pendingBand.groups);
           if (!groups.length) { pendingBand = null; return; }
           if (groups.length === 1) blocks.push(...groups[0].blocks);
-          else blocks.push({ id: core.uid('c'), type: 'container', columns: groups });
+          else blocks.push({ id: core.uid('c'), type: 'container', columns: groups,
+            left: Math.round((pendingBand.x0 || 0) * 10) / 10,
+            right: Math.round((pendingBand.x1 || 0) * 10) / 10 });
         }
         pendingBand = null;
       };
@@ -827,7 +879,11 @@
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
           return;
         }
-        if (!pendingBand) pendingBand = { groups: [] };
+        if (!pendingBand) pendingBand = { groups: [], x0: span.x0, x1: span.x1 };
+        else {
+          pendingBand.x0 = Math.min(pendingBand.x0, span.x0);
+          pendingBand.x1 = Math.max(pendingBand.x1, span.x1);
+        }
         pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
       flushBand();
@@ -861,6 +917,14 @@
       assets: assets
     });
     ir.blocks = blocks;
+    /* 合并"被硬拆开的续段"（方案 B 的核心）。
+     * PDF 的文字是按行排的，一行结束不代表一段结束；旧逻辑虽然会往下接行，
+     * 但遇到"缩进变化/栏边界/字号抖动"就会另起一段，于是英文单词被切成两半：
+     *   …disturb ｜ ance/insomnia, shift work…
+     * 后半段因为以低字母开头、翻译时被整段当成"零碎词"保留原文，读者看到的就是
+     * 「睡眠障碍 ance/inso、轮班工作」。这里在 IR 层做最后一次拼接：上一段不是
+     * 句末、下一段以英文小写字母（或 xxxx/ 这种碎片）开头 → 合成一段再翻译。 */
+    ir.blocks = mergeContinuationParagraphs(ir.blocks);
     ir.pages = pageMeta;                 // 版式诊断用：每页的行与分栏
     while (ir.blocks.length && ir.blocks[ir.blocks.length - 1].type === 'pagebreak') ir.blocks.pop();
     ir.bodySize = bodySize;
