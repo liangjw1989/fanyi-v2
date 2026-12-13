@@ -130,8 +130,17 @@
     }
 
     function imagePara(asset, w, h, align) {
-      const widthPt = w || asset.w || 300;
-      const heightPt = h || asset.h || (asset.h || widthPt * 0.75);
+      let widthPt = w || asset.w || 300;
+      let heightPt = h || asset.h || (widthPt * 0.75);
+      /* 版心里量出来的尺寸是 pt，而 ImageRun 的 transformation 用的是 px（96dpi）：
+       * 不换算会整整小一圈（1pt 被当成 1px，缩成 3/4）。 */
+      const maxPt = Math.max(40, pageW - m[0] - m[2]);
+      if (widthPt > maxPt) {
+        const k = maxPt / widthPt;
+        widthPt = maxPt;
+        heightPt = heightPt * k;
+      }
+      if (!(heightPt > 0)) heightPt = widthPt * 0.75;
       let data = null;
       const mData = /^data:([^;]+);base64,(.*)$/s.exec(asset.dataUrl || '');
       if (mData) {
@@ -143,7 +152,10 @@
       return new Paragraph({
         children: [new ImageRun({
           data,
-          transformation: { width: widthPt, height: heightPt }
+          transformation: {
+            width: Math.max(1, Math.round(widthPt * 4 / 3)),
+            height: Math.max(1, Math.round(heightPt * 4 / 3))
+          }
         })],
         alignment: ALIGN[(align || 'center').toLowerCase()]
       });

@@ -94,9 +94,51 @@
       x1: tr[4] + Math.abs(w),
       y1: baseline + (h || size) * 0.85,
       size: size,
+      /* 这一行的书写角度（弧度）：0 = 水平。整页旋转的表格（横版表印在竖版纸上）
+       * 靠它认出来，正常页面的值恒为 0。 */
+      rot: Math.atan2(tr[1], tr[0]),
       font: fontsCompat(fontName),
       hasEOL: !!textContentItem.hasEOL,
       dir: textContentItem.dir || 'ltr'
+    };
+  }
+
+  /** 页面里"被旋转着写"的文字占比（0..1）。 */
+  function rotatedShare(items) {
+    if (!items || !items.length) return 0;
+    let n = 0;
+    for (const it of items) {
+      const a = Math.abs(it.rot || 0);
+      if (a > 0.7 && a < 2.45) n++;          // 40°~140°：明显不是水平行
+    }
+    return n / items.length;
+  }
+
+  /**
+   * 整页旋转的页（横版大表印在竖版纸上）→ 一个覆盖全部文字的图片区。
+   * 坐标口径与 detectFigureZones 一致：x0/x1 为页宽方向，y0/y1 为 PDF 用户空间
+   * （y 轴向上），同时给出 y0down/y1down 方便诊断。
+   */
+  function wholePageZone(items, pgW, pgH) {
+    if (!items || !items.length) return null;
+    let x0 = Infinity, x1 = -Infinity, yb = Infinity, yt = -Infinity;
+    for (const it of items) {
+      if (it.x0 < x0) x0 = it.x0;
+      if (it.x1 > x1) x1 = it.x1;
+      if (it.y0 < yb) yb = it.y0;
+      if (it.y1 > yt) yt = it.y1;
+    }
+    if (!isFinite(x0) || !isFinite(yb)) return null;
+    /* 旋转文字的 x 边界会偏（pdf.js 的旋转项 x0 贴着基线算），整页出图时
+     * 少了这点余量，最左边一列会被切掉半个字（实测 "Table 1" 变 "ble 1"）。 */
+    const pad = 22;
+    x0 = Math.max(0, x0 - pad); x1 = Math.min(pgW, x1 + pad);
+    yb = Math.max(0, yb - pad); yt = Math.min(pgH, yt + pad);
+    if (x1 - x0 < 40 || yt - yb < 40) return null;
+    return {
+      kind: 'vector', x0: x0, x1: x1, y0: yb, y1: yt,
+      y0down: pgH - yt, y1down: pgH - yb,
+      lineCount: 0, graphic: 0, items: [], itemSet: new Set(), whole: true
     };
   }
 
@@ -237,6 +279,25 @@
   function collectHeaderFooter(pages, repeated, o) {
     const band = (o && o.band != null) ? o.band : 0.15;
     const maxEach = (o && o.maxEach) || 3;
+    /* 纯页码串：这些不当作页眉页脚文字（页脚页码由渲染器按 Word 域生成） */
+    const PAGE_NO_RE = /^(?:page\s*\d+\s*(?:of|\/)\s*\d+|第\s*\d+\s*页(?:\s*\/?\s*共\s*\d+\s*页)?|\d+\s*\/\s*\d+)$/i;
+    /* 一行里多个文字块拼成整行。PDF 的文字块常常吃掉词间空格（"Wan"+"et al."
+     * 直接拼成 "Wanet al."），所以要按几何间距补空格，不能一律 join('')。 */
+    const joinLine = (arr) => {
+      let out = '', prev = null;
+      for (const it of arr.slice().sort((a, b) => a.x0 - b.x0)) {
+        const t = String(it.str || '');
+        if (!t.trim()) continue;
+        if (prev && !/\s$/.test(out) && !/^\s/.test(t)) {
+          const sz = it.size || prev.size || 10;
+          const gap = it.x0 - prev.x1;
+          if (gap > sz * 0.18) out += ' ';
+        }
+        out += t;
+        prev = it;
+      }
+      return out.replace(/[ \t]+/g, ' ').trim();
+    };
     const found = new Map();                     // key -> { text, top }
     if (!repeated || !repeated.size) return { header: [], footer: [] };
     const norm = t => String(t || '').replace(/\s+/g, ' ').replace(/\d+/g, '#').trim().toLowerCase();
@@ -254,9 +315,12 @@
         const rawText = lineKeyText(items);
         /* 页码（纯数字/纯符号）经常和页眉跑页排在同一行，混进来会变成
          * "2308Journal of ..."。先把它剔掉，再拼页眉文字。 */
-        const keep = items.filter(it => /[A-Za-z\u4e00-\u9fff]/.test(String(it.str || '')));
+        /* 页码串（"Page 5 of 10"、"第 5 页 / 共 10 页"）虽然带字母，但它是页码，
+         * 我们自己会生成"第 N 页"，留在页眉里只会变成"…ResearchPage 5 of 10"。 */
+        const isPageNo = (t) => PAGE_NO_RE.test(String(t || '').trim());
+        const keep = items.filter(it => /[A-Za-z\u4e00-\u9fff]/.test(String(it.str || '')) && !isPageNo(it.str));
         const pick = keep.length ? keep : items;
-        const text = pick.map(i => i.str).join('').replace(/\s+/g, ' ').trim();
+        const text = joinLine(pick);
         const k = norm(text), kRaw = norm(rawText);
         if (k.length < 6 || !(repeated.has(k) || repeated.has(kRaw))) continue;
         /* 页码（"2 of 30"、"第 2 页 / 共 36 页"、"Page 3 of 9"）归一化后只剩
@@ -300,8 +364,7 @@
       }
       const pgSeen = new Set();
       for (const g of byLine.values()) {
-        const text = g.items.slice().sort((a, b) => a.x0 - b.x0)
-          .map(i => i.str).join('').replace(/\s+/g, ' ').trim();
+        const text = joinLine(g.items.filter(function (i) { return !PAGE_NO_RE.test(String(i.str || '').trim()); }));
         if (text.length < 4) continue;
         const k = norm(text);
         if (!edgeLines.has(k)) edgeLines.set(k, { text, pages: new Set(), f: 0, tp: 0 });
@@ -320,9 +383,37 @@
       const isFooter = rec.f >= rec.tp;
       (isFooter ? footer : header).push(rec.text);
     }
+    /* 同一行既被认成页眉又被认成页脚时（有些 PDF 的页眉带年份、被内容判据判成页脚），
+     * 两边都留着就会在 Word 里"页眉页脚各印一遍"。谁包含谁就只留长的那个，
+     * 长的放页脚（页脚能容纳刊名 + 卷期 + DOI 这一整行）。 */
+    /* 同一行被两遍检测各收一次（一遍带年份、一遍不带）时只留一份：短的那个是
+     * 长那个的前缀、且剩下的只有数字/标点，就算重复（"Wan et al. … Research"
+     * 与 "Wan et al. … Research (2026) 31:218"）。 */
+    const isTruncOf = (a, b) => {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      if (a.length < b.length && b.indexOf(a) === 0) return !/[a-z\u4e00-\u9fff]/i.test(b.slice(a.length));
+      return false;
+    };
+    /* 只在同一个列表内去重：页眉常是"期刊名"、页脚是"期刊名 卷期页"，
+     * 两者前缀相同但都是原文里真实存在的两行，不能互相吃。 */
+    const dedupeWithin = (arr) => {
+      const out = [];
+      for (const t of arr) {
+        const k = norm(t);
+        let dup = -1;
+        for (let i = 0; i < out.length; i++) {
+          if (isTruncOf(norm(out[i]), k) || isTruncOf(k, norm(out[i]))) { dup = i; break; }
+        }
+        if (dup < 0) { out.push(t); continue; }
+        if (k.length > norm(out[dup]).length) out[dup] = t;   // 留更长的那一份
+      }
+      return out;
+    };
+    const hfH = dedupeWithin(header), hfF = dedupeWithin(footer);
     return {
-      header: header.slice(0, maxEach),
-      footer: footer.slice(0, maxEach),
+      header: hfH.slice(0, maxEach),
+      footer: hfF.slice(0, maxEach),
       furniture: seen                              // 供 dropRepeatedText 用：这些行不该留在正文里
     };
   }
@@ -701,6 +792,604 @@
     return out;
   }
 
+  /* ======================================================================
+   * 图片还原
+   * ----------------------------------------------------------------------
+   * 目标：原文里的图原样搬进 Word，图内文字不翻译。
+   *   ① 位图（paintImageXObject 等）：直接从 pdf.js 的对象池里取像素；
+   *   ② 矢量图（森林图 / PRISMA 流程图 / 折线图）：PDF 里没有"图"这个对象，
+   *      只有一堆线和字。必须用浏览器 canvas 把这一块光栅化成 PNG。
+   *
+   * 两件事都靠 operator list 里的几何：PDF 的图形指令都受 CTM（当前变换矩阵）
+   * 控制，所以要先 save/restore/transform 地模拟一遍，才能算出真的包围盒。
+   * 曾经的教训：想从"图片指令前几条里找 transform"定位，抓到的矩阵和实际位置
+   * 完全对不上（27×28pt 的 logo 被算到页面另一头）。
+   * ==================================================================== */
+
+  function mulMat(m1, m2) {
+    return [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+  }
+
+  function applyMat(m, x, y) {
+    return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  }
+
+  function boxOfPoints(pts) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i += 2) {
+      const x = pts[i], y = pts[i + 1];
+      if (!isFinite(x) || !isFinite(y)) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    if (!isFinite(x0)) return null;
+    return { x0: x0, y0: y0, x1: x1, y1: y1 };
+  }
+
+  /** 一段路径指令 → 用户空间包围盒（曲线只取控制点，够用） */
+  function pathBBox(codes, nums, ctm, O) {
+    if (!codes || !nums) return null;
+    let i = 0;
+    const pts = [];
+    for (let k = 0; k < codes.length; k++) {
+      const code = codes[k];
+      if (code === O.moveTo || code === O.lineTo) {
+        pts.push.apply(pts, applyMat(ctm, nums[i], nums[i + 1])); i += 2;
+      } else if (code === O.curveTo) {
+        for (let j = 0; j < 3; j++) pts.push.apply(pts, applyMat(ctm, nums[i + j * 2], nums[i + j * 2 + 1]));
+        i += 6;
+      } else if (code === O.curveTo2 || code === O.curveTo3) {
+        for (let j = 0; j < 2; j++) pts.push.apply(pts, applyMat(ctm, nums[i + j * 2], nums[i + j * 2 + 1]));
+        i += 4;
+      } else if (code === O.closePath) {
+        // 无参数
+      } else if (code === O.rectangle) {
+        const x = nums[i], y = nums[i + 1], w = nums[i + 2], h = nums[i + 3];
+        pts.push.apply(pts, applyMat(ctm, x, y));
+        pts.push.apply(pts, applyMat(ctm, x + w, y + h));
+        i += 4;
+      } else {
+        // 未知指令：后面的参数长度不可知，放弃这一条路径
+        return null;
+      }
+    }
+    return boxOfPoints(pts);
+  }
+
+  /**
+   * 扫一遍 operator list：收集矢量图元（线/框/曲线）与位图位置。
+   * 全部坐标都是 PDF 用户空间（y 轴向上），与文字项一致。
+   */
+  async function collectDrawOps(page, pdfjs) {
+    const out = { prims: [], images: [] };
+    const O = (pdfjs && pdfjs.OPS) || {};
+    let list = null;
+    try { list = await page.getOperatorList(); } catch (e) { return out; }
+    if (!list || !list.fnArray) return out;
+    const fns = list.fnArray, args = list.argsArray;
+    const stack = [];
+    let ctm = [1, 0, 0, 1, 0, 0];
+    /* 整页背景矩形/边框不要当成"图形证据"，它们每页都有 */
+    const pageW = (page.view && page.view[2] - page.view[0]) || 595;
+    const pageH = (page.view && page.view[3] - page.view[1]) || 842;
+    const bigArea = pageW * pageH * 0.75;
+    const addPrim = (bb) => {
+      if (!bb) return;
+      const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0;
+      if (w * h > bigArea) return;
+      if (w < 0.6 && h < 0.6) return;
+      out.prims.push(bb);
+    };
+    for (let idx = 0; idx < fns.length; idx++) {
+      const fn = fns[idx], a = args[idx];
+      if (fn === O.save) { stack.push(ctm); continue; }
+      if (fn === O.restore) { if (stack.length) ctm = stack.pop(); continue; }
+      if (fn === O.transform) { if (a && a[0]) ctm = mulMat(ctm, a[0]); continue; }
+      if (O.setTransform !== undefined && fn === O.setTransform) { if (a && a[0]) ctm = a[0].slice(); continue; }
+      if (fn === O.paintFormXObjectBegin) { stack.push(ctm); if (a && a[0]) ctm = mulMat(ctm, a[0]); continue; }
+      if (fn === O.paintFormXObjectEnd) { if (stack.length) ctm = stack.pop(); continue; }
+      if (fn === O.constructPath && a) { addPrim(pathBBox(a[0], a[1], ctm, O)); continue; }
+      if (O.rectangle !== undefined && fn === O.rectangle && a) {
+        addPrim(pathBBox([O.rectangle], a, ctm, O));
+        continue;
+      }
+      /* 位图：图像被画在单位正方形上，由 CTM 决定大小与位置 */
+      if (fn === O.paintImageXObject || fn === O.paintJpegXObject) {
+        const id = a && a[0];
+        if (typeof id !== 'string') continue;
+        const bb = boxOfPoints([].concat(
+          applyMat(ctm, 0, 0), applyMat(ctm, 1, 0), applyMat(ctm, 0, 1), applyMat(ctm, 1, 1)
+        ));
+        out.images.push({ objId: id, w: a[1] || 0, h: a[2] || 0, box: bb });
+        continue;
+      }
+      if (fn === O.paintInlineImageXObject || fn === O.paintImageMaskXObject) {
+        const img = a && a[0];
+        if (!img || !img.width) continue;
+        const bb = boxOfPoints([].concat(
+          applyMat(ctm, 0, 0), applyMat(ctm, 1, 0), applyMat(ctm, 0, 1), applyMat(ctm, 1, 1)
+        ));
+        out.images.push({ obj: img, w: img.width, h: img.height, box: bb });
+      }
+    }
+    /* 取像素：getOperatorList 之后对象池里已经有了 */
+    for (const im of out.images) {
+      if (im.obj || !im.objId) continue;
+      try {
+        page.objs.get(im.objId, function (obj) { im.obj = obj; });
+      } catch (e) { /* 取不到就当没有 */ }
+    }
+    return out;
+  }
+
+  /* ---------------------------------------------------------------- PNG 编码 */
+  /* 浏览器里走 canvas.toDataURL；Node/沙箱里没有 canvas，就自己编码 PNG。
+   * 不依赖 zlib：用 deflate 的"存储块"（不压缩），docx 打包时还会再压一次。 */
+  let crcTable = null;
+  function crc32(bytes) {
+    if (!crcTable) {
+      crcTable = new Int32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[n] = c;
+      }
+    }
+    let c = -1;
+    for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
+
+  function adler32(bytes) {
+    let a = 1, b = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      a = (a + bytes[i]) % 65521;
+      b = (b + a) % 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  function be32(n) {
+    return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  }
+
+  function pngChunk(type, data) {
+    const t = [];
+    for (let i = 0; i < type.length; i++) t.push(type.charCodeAt(i));
+    const body = t.concat(data);
+    return be32(data.length).concat(body, be32(crc32(body)));
+  }
+
+  /** RGBA → PNG（RGB，去掉 alpha；透明处默认白底） */
+  function encodePNG(rgba, w, h) {
+    const stride = w * 3;
+    const raw = new Uint8Array((stride + 1) * h);
+    for (let y = 0; y < h; y++) {
+      raw[y * (stride + 1)] = 0;
+      for (let x = 0; x < w; x++) {
+        const s = (y * w + x) * 4, d = y * (stride + 1) + 1 + x * 3;
+        const a = rgba[s + 3] / 255;
+        raw[d] = Math.round(rgba[s] * a + 255 * (1 - a));
+        raw[d + 1] = Math.round(rgba[s + 1] * a + 255 * (1 - a));
+        raw[d + 2] = Math.round(rgba[s + 2] * a + 255 * (1 - a));
+      }
+    }
+    /* zlib 流：0x78 0x01 + 存储块 + adler32 */
+    const z = [0x78, 0x01];
+    const MAX = 65535;
+    for (let off = 0; off < raw.length; off += MAX) {
+      const len = Math.min(MAX, raw.length - off);
+      const last = (off + len >= raw.length) ? 1 : 0;
+      z.push(last, len & 255, (len >>> 8) & 255, (~len) & 255, ((~len) >>> 8) & 255);
+      for (let i = 0; i < len; i++) z.push(raw[off + i]);
+    }
+    z.push.apply(z, be32(adler32(raw)));
+    const ihdr = [].concat(be32(w), be32(h), [8, 2, 0, 0, 0]);
+    const bytes = [137, 80, 78, 71, 13, 10, 26, 10]
+      .concat(pngChunk('IHDR', ihdr), pngChunk('IDAT', z), pngChunk('IEND', []));
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      s += String.fromCharCode.apply(null, bytes.slice(i, i + 8192));
+    }
+    return 'data:image/png;base64,' + btoa(s);
+  }
+
+  function canCanvas() {
+    try {
+      if (typeof document === 'undefined' || !document.createElement) return false;
+      const c = document.createElement('canvas');
+      return !!(c && typeof c.getContext === 'function' && c.getContext('2d'));
+    } catch (e) { return false; }
+  }
+
+  /** pdf.js 的图像对象 → RGBA 像素 */
+  function imagePixels(obj) {
+    if (!obj || !obj.data) return null;
+    const w = obj.width, h = obj.height;
+    if (!(w > 0 && h > 0)) return null;
+    const src = obj.data;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const kind = obj.kind;
+    if (kind === 3) {                                   // RGBA_32BPP
+      if (src.length < w * h * 4) return null;
+      rgba.set(src.subarray(0, w * h * 4));
+      return { w: w, h: h, rgba: rgba };
+    }
+    if (kind === 2 || kind === undefined) {             // RGB_24BPP
+      if (src.length < w * h * 3) return null;
+      for (let i = 0, j = 0; i < w * h; i++, j += 3) {
+        rgba[i * 4] = src[j]; rgba[i * 4 + 1] = src[j + 1]; rgba[i * 4 + 2] = src[j + 2]; rgba[i * 4 + 3] = 255;
+      }
+      return { w: w, h: h, rgba: rgba };
+    }
+    if (kind === 1) {                                   // GRAYSCALE_1BPP：1=白
+      const rowBytes = (w + 7) >> 3;
+      if (src.length < rowBytes * h) return null;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const bit = (src[y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1;
+          const v = bit ? 255 : 0;
+          const i = (y * w + x) * 4;
+          rgba[i] = rgba[i + 1] = rgba[i + 2] = v; rgba[i + 3] = 255;
+        }
+      }
+      return { w: w, h: h, rgba: rgba };
+    }
+    return null;
+  }
+
+  function pixelsToDataUrl(pix) {
+    if (!pix) return null;
+    if (canCanvas()) {
+      try {
+        const c = document.createElement('canvas');
+        c.width = pix.w; c.height = pix.h;
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(pix.w, pix.h);
+        img.data.set(pix.rgba);
+        ctx.putImageData(img, 0, 0);
+        return c.toDataURL('image/png');
+      } catch (e) { /* 落到手写编码 */ }
+    }
+    return encodePNG(pix.rgba, pix.w, pix.h);
+  }
+
+  /* ------------------------------------------------------------ 图形区判据 */
+
+  let lastFigDebug = null;
+  const figClaims = [];
+
+  function isNumToken(t) {
+    return /^[−\-–—+±<>≤≥~]?\(?[0-9][0-9.,%]*\)?[.,;:%)]*$/.test(t) ||
+      /^[0-9]+[.,%]?$/.test(t);
+  }
+
+  /**
+   * 把页面里的"小字"按视觉行归堆。
+   *
+   * 为什么不用 layout.analyzePage 的行：版面分析会把森林图切成 8 个横带
+   * （左列标签、中间图形、右列数字各成一栏），按区域判图必然只剩碎片。
+   * 这里直接用原始 item：字号 ≤ 正文 0.86 倍的小字按 y 聚成行，再 2D 聚成块。
+   * 正文本身字号更大，天然被排除，所以左栏正文不会和右栏图形黏在一起。
+   */
+  function figureRows(items, bodyRef) {
+    const cand = [];
+    for (const it of items || []) {
+      const s = it.size || 0;
+      if (!(s > 0) || s > bodyRef * 0.86) continue;
+      if (!String(it.str || '').trim()) continue;
+      cand.push({ it: it, s: s, cy: (it.y0 + it.y1) / 2 });
+    }
+    cand.sort(function (a, b) { return (b.cy - a.cy) || (a.it.x0 - b.it.x0); });
+    const rows = [];
+    for (const c of cand) {
+      const last = rows[rows.length - 1];
+      if (!last || Math.abs(last.cy - c.cy) > Math.max(1.6, c.s * 0.38)) {
+        rows.push({ cy: c.cy, items: [c.it] });
+      } else {
+        last.items.push(c.it);
+        last.cy = (last.cy * (last.items.length - 1) + c.cy) / last.items.length;
+      }
+    }
+    for (const r of rows) {
+      r.items.sort(function (a, b) { return a.x0 - b.x0; });
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, size = 0;
+      for (const it of r.items) {
+        if (it.x0 < x0) x0 = it.x0;
+        if (it.x1 > x1) x1 = it.x1;
+        if (it.y0 < y0) y0 = it.y0;
+        if (it.y1 > y1) y1 = it.y1;
+        if ((it.size || 0) > size) size = it.size;
+      }
+      r.x0 = x0; r.x1 = x1; r.y0 = y0; r.y1 = y1; r.size = size;
+      const text = r.items.map(function (i) { return i.str; }).join(' ').replace(/\s+/g, ' ').trim();
+      const tokens = text.split(' ').filter(Boolean);
+      const num = tokens.filter(isNumToken).length;
+      const short = tokens.filter(function (t) { return t.replace(/[^\w]/g, '').length <= 3; }).length;
+      r.text = text;
+      r.n = tokens.length;
+      r.num = num;
+      r.numR = tokens.length ? num / tokens.length : 0;
+      r.shortR = tokens.length ? short / tokens.length : 0;
+      r.caption = /^(?:Fig\.?|Figure|FIGURE|Tab\.?|Table|TABLE|\u56fe|\u8868)\s*[0-9]/i.test(text);
+      r.endsSentence = /[.;!?]\s*$/.test(text) && tokens.length >= 5;
+      /* 散文行（图题、说明文字）：词多、数字少、也不是数字碎片 → 不能算图里的字 */
+      r.prose = !r.caption && tokens.length >= 6 && r.numR < 0.15 && r.shortR < 0.35;
+      r.digit = /[0-9]/.test(text);
+      /* 这一行像不像"图里的字" */
+      r.fig = !r.caption && !r.prose && r.size <= bodyRef * 0.86 &&
+        (r.digit || r.size <= bodyRef * 0.76);
+    }
+    return rows;
+  }
+
+  /**
+   * 找"图形区"（矢量图那一块的字）。
+   *
+   * 判据（全部满足才出图，宁可漏判也不误判 —— 误判会把正文整段吞掉）：
+   *   · 小字行（字号 ≤ 正文 0.86 倍），且不是图题/散文；
+   *   · 行与行纵向贴合、横向有重叠，连成一块；至少 4 行、8 个片段、60×36pt；
+   *   · 数字占比够高（森林图的刻度和效应值）或几乎没有句子；
+   *   · 框内真的有 ≥6 条"非表格线"的矢量图元（表格只有横线，另有 tablesFromRules 处理）；
+   *   · 不与用横线认出来的表格大面积重叠。
+   *
+   * 返回的矩形统一用 y 轴向上（与 items / 光栅化一致），另附 y0down/y1down。
+   */
+  function detectFigureZones(pgItems, drawOps, pgW, pgH, bodyRef, ruleTables, debug) {
+    const zones = [];
+    const prims = (drawOps && drawOps.prims) || [];
+    const primsDown = prims.map(function (p) {
+      return { x0: p.x0, x1: p.x1, y0: pgH - p.y1, y1: pgH - p.y0 };
+    });
+    const tables = (ruleTables || []).map(function (t) {
+      return { x0: -Infinity, x1: Infinity, y0: t.y0, y1: t.y1 };
+    });
+    const allRows = figureRows(pgItems, bodyRef);
+    const rows = allRows.filter(function (r) { return r.fig; });
+    const capRows = allRows.filter(function (r) { return r.caption; });
+    lastFigDebug = {
+      items: (pgItems || []).length, bodyRef: bodyRef, rows: rows.length,
+      sample: rows.slice(0, 8).map(function (r) { return Math.round(r.size) + 'pt ' + r.text.slice(0, 40); }),
+      runs: 0, kept: 0, detail: !!debug
+    };
+    lastFigDebug.why = [];
+    /* 从上往下把行连成块：纵向缝隙不超过 3.2 倍行高（14pt 兜底），横向要压住 */
+    const runs = [];
+    for (const r of rows) {
+      const cur = runs[runs.length - 1];
+      if (cur) {
+        const gap = (pgH - r.y1) - cur.yBot;              // 上一块底边到本行上沿的距离（y 向下）
+        const ov = Math.min(cur.x1, r.x1) - Math.max(cur.x0, r.x0);
+        const wmin = Math.min(cur.x1 - cur.x0, r.x1 - r.x0);
+        /* 行距常常小于字号（框会互相压住），所以下界允许压一行；上界容忍流程图里的
+         * 空档（框与框之间 10-20pt），但只在小字行之间生效，正文不会被牵连。 */
+        if (gap >= -Math.max(3, cur.size) && gap <= Math.max(cur.size * 4.5, 24) && ov >= Math.max(4, wmin * 0.25)) {
+          cur.rows.push(r);
+          cur.x0 = Math.min(cur.x0, r.x0); cur.x1 = Math.max(cur.x1, r.x1);
+          cur.yBot = pgH - r.y0;
+          cur.size = Math.max(cur.size, r.size);
+          continue;
+        }
+      }
+      runs.push({
+        rows: [r], x0: r.x0, x1: r.x1, y0down: pgH - r.y1, yBot: pgH - r.y0, size: r.size
+      });
+    }
+    for (const run of runs) {
+      const zone = zoneFromRun(run);
+      if (zone) zones.push(growZone(zone, new Set(run.rows)));
+    }
+    lastFigDebug.runs = runs.length;
+    lastFigDebug.kept = zones.length;
+    if (lastFigDebug.detail) {
+      lastFigDebug.runInfo = runs.map(function (r) {
+        return { n: r.rows.length, top: +(pgH - r.rows[0].y1).toFixed(1), bot: +(r.yBot).toFixed(1),
+          x: Math.round(r.x0) + '-' + Math.round(r.x1), t: String(r.rows[0].text || '').slice(0, 26) };
+      });
+      lastFigDebug.rowsInfo = rows.map(function (r) {
+        return [+(pgH - r.y1).toFixed(1), r.size, String(r.text).slice(0, 26)];
+      });
+    }
+    detectFigureZones.last = lastFigDebug;
+    return zones;
+
+    function zoneFromRun(run) {
+      const items = [];
+      for (const r of run.rows) for (const it of r.items) items.push(it);
+      if (run.rows.length < 4 || items.length < 8) {
+        lastFigDebug.why.push('rows=' + run.rows.length + ' items=' + items.length);
+        return null;
+      }
+      const x0 = run.x0, x1 = run.x1;
+      const y0down = run.y0down, y1down = run.yBot;
+      const bw = x1 - x0, bh = y1down - y0down;
+      if (!(bw >= 60 && bh >= 36)) {
+        lastFigDebug.why.push('box=' + Math.round(bw) + 'x' + Math.round(bh) + ' rows=' + run.rows.length);
+        return null;
+      }
+      let num = 0, tok = 0, sent = 0;
+      for (const r of run.rows) {
+        num += r.num; tok += r.n;
+        if (r.endsSentence) sent++;
+      }
+      const numR = tok ? num / tok : 0;
+      if (!(numR >= 0.18 || sent / run.rows.length <= 0.15)) {
+        lastFigDebug.why.push('numR=' + numR.toFixed(2) + ' sent=' + sent + '/' + run.rows.length);
+        return null;
+      }
+      /* 表格保护：整页表格的横线会让"数字很多"看起来像图 */
+      for (const t of tables) {
+        const oy = Math.min(y1down, t.y1) - Math.max(y0down, t.y0);
+        if (oy > bh * 0.3) { lastFigDebug.why.push('table-overlap'); return null; }
+      }
+      /* 矢量证据：框内有足够多的"非表格线"图元 */
+      let graphic = 0;
+      for (const p of primsDown) {
+        if (p.x1 < x0 - 6 || p.x0 > x1 + 6 || p.y1 < y0down - 6 || p.y0 > y1down + 6) continue;
+        const pw = p.x1 - p.x0, ph = p.y1 - p.y0;
+        const rule = (ph <= 2.2 && pw >= bw * 0.6) || (pw <= 2.2 && ph >= bh * 0.6);
+        if (!rule) graphic++;
+      }
+      if (graphic < 6) { lastFigDebug.why.push('graphic=' + graphic); return null; }
+      if (bw > pgW * 0.88 && bh > pgH * 0.88) { lastFigDebug.why.push('fullpage'); return null; }      // 满页图形，风险大
+      return {
+        x0: x0, x1: x1,
+        /* y 换算回"y 轴向上" */
+        y0: pgH - y1down, y1: pgH - y0down,
+        y0down: y0down, y1down: y1down,
+        items: items, itemSet: new Set(items), kind: 'vector', graphic: graphic,
+        lineCount: run.rows.length, w: bw, h: bh
+      };
+    }
+
+    /**
+     * 把相邻的"图里的字"并进图区。
+     *
+     * 为什么要长：森林图的列表头（Study / logRR / Weight…）、每组分组的
+     * "ART type = IVF"、底下的 Heterogeneity 脚注，和主体数据行之间常隔着
+     * 十几 pt 的空档，聚行时被切成单行小块，于是图区的框只盖住中间一截，
+     * 剩下的字既没被剔除也没进图，Word 里就成了图+碎片并存。
+     * 只吃 rows 列表里的行（图题/散文早已被过滤掉），所以不会跨过图题去吃正文。
+     */
+    function growZone(zone, seed) {
+      let x0 = zone.x0, x1 = zone.x1, top = zone.y0down, bot = zone.y1down;
+      const got = new Set(zone.items);
+      const inRun = new Set(seed);
+      let changed = true, guard = 0, grew = false;
+      while (changed && guard++ < 20) {
+        changed = false;
+        for (const r of rows) {
+          if (inRun.has(r)) continue;
+          const rt = pgH - r.y1, rb = pgH - r.y0;
+          if (rb < top - 20 || rt > bot + 20) continue;
+          const ov = Math.min(x1, r.x1) - Math.max(x0, r.x0);
+          const wmin = Math.min(x1 - x0, r.x1 - r.x0);
+          if (ov < Math.max(4, wmin * 0.35)) continue;
+          inRun.add(r); changed = true; grew = true;
+          for (const it of r.items) got.add(it);
+          x0 = Math.min(x0, r.x0); x1 = Math.max(x1, r.x1);
+          top = Math.min(top, rt); bot = Math.max(bot, rb);
+        }
+      }
+      /* 顺着矢量图元继续长：流程图（PRISMA）的框线是连着的，而框里的字
+       * 是整句（被当成散文过滤掉了），只靠文字行永远盖不住整张流程图。
+       * 长线（表格横线、页眉分隔线）不参与，否则会沿着一条横线把整页包进来。 */
+      for (let pass = 0; pass < 6; pass++) {
+        let more = false;
+        for (const p of primsDown) {
+          const pw = p.x1 - p.x0, ph = p.y1 - p.y0;
+          if ((ph <= 2.2 && pw >= pgW * 0.5) || (pw <= 2.2 && ph >= pgH * 0.5)) continue;
+          if (p.x1 < x0 - 8 || p.x0 > x1 + 8 || p.y1 < top - 8 || p.y0 > bot + 8) continue;
+          const nx0 = Math.min(x0, p.x0), nx1 = Math.max(x1, p.x1);
+          const nt = Math.min(top, p.y0), nb = Math.max(bot, p.y1);
+          if (nx0 === x0 && nx1 === x1 && nt === top && nb === bot) continue;
+          if (debug) (lastFigDebug.primAdd = lastFigDebug.primAdd || []).push(
+            [pass, Math.round(p.x0), Math.round(p.y0), Math.round(p.x1), Math.round(p.y1)]);
+          x0 = nx0; x1 = nx1; top = nt; bot = nb; more = true; grew = true;
+        }
+        if (!more) break;
+      }
+      /* 图题不归图：图题要翻译成中文放在图下面，光栅里再留一份英文就是重复。
+       * 框长过头时裁到图题上沿（图题在上方的极少见，那种就裁下沿）。 */
+      for (const c of capRows) {
+        const ct = pgH - c.y1, cb = pgH - c.y0;
+        if (Math.min(x1, c.x1) - Math.max(x0, c.x0) < 6) continue;
+        if (cb < top || ct > bot) continue;
+        if (ct >= top) bot = Math.min(bot, ct - 2);
+        else top = Math.max(top, cb + 2);
+      }
+      for (const it of Array.from(got)) {
+        const cy = pgH - (it.y0 + it.y1) / 2;
+        if (cy < top || cy > bot) got.delete(it);
+      }
+      if (!grew) return zone;
+      return Object.assign({}, zone, {
+        x0: x0, x1: x1, y0down: top, y1down: bot,
+        y0: pgH - bot, y1: pgH - top, w: x1 - x0, h: bot - top,
+        items: Array.from(got), itemSet: got
+      });
+    }
+  }
+
+  /** 位图 → 可插入的图片区（不剔除任何文字） */
+  function bitmapZones(drawOps, pgW, pgH) {
+    const out = [];
+    const imgs = (drawOps && drawOps.images) || [];
+    for (const im of imgs) {
+      const b = im.box;
+      if (!b || !im.obj) continue;
+      const w = b.x1 - b.x0, h = b.y1 - b.y0;
+      /* 过滤：小 logo、装饰性小图、整页背景 */
+      if (w < 48 || h < 48 || w * h < 1500) continue;
+      if (w > pgW * 0.94 || h > pgH * 0.94) continue;
+      const pix = imagePixels(im.obj);
+      if (!pix) continue;
+      const dataUrl = pixelsToDataUrl(pix);
+      if (!dataUrl) continue;
+      out.push({
+        x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1,
+        y0down: pgH - b.y1, y1down: pgH - b.y0,
+        w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10,
+        dataUrl: dataUrl, kind: 'bitmap', itemSet: null
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 把矢量图区光栅化。只有浏览器（有 canvas）能做；Node 下返回 false，
+   * 调用方就会放弃图片、保留原来的文字（不会丢内容）。
+   */
+  async function rasterizeVectorZones(page, viewport, zones, pdfjs) {
+    if (!zones.length || !canCanvas()) return false;
+    const sc = Math.min(2.4, Math.max(1.6, 1400 / Math.max(1, viewport.width)));
+    let pageCanvas = null;
+    try {
+      pageCanvas = document.createElement('canvas');
+      pageCanvas.width = Math.ceil(viewport.width * sc);
+      pageCanvas.height = Math.ceil(viewport.height * sc);
+      const ctx = pageCanvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+      await page.render({
+        canvasContext: ctx,
+        viewport: page.getViewport({ scale: sc })
+      }).promise;
+    } catch (e) {
+      return false;
+    }
+    let ok = 0;
+    for (const z of zones) {
+      try {
+        const pad = 3;
+        const x0 = Math.max(0, z.x0 - pad), x1 = Math.min(viewport.width, z.x1 + pad);
+        const y0 = Math.max(0, z.y0 - pad), y1 = Math.min(viewport.height, z.y1 + pad);
+        const sx = Math.round(x0 * sc), sw = Math.max(2, Math.round((x1 - x0) * sc));
+        const sy = Math.round((viewport.height - y1) * sc), sh = Math.max(2, Math.round((y1 - y0) * sc));
+        const c = document.createElement('canvas');
+        c.width = sw; c.height = sh;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#ffffff';
+        cx.fillRect(0, 0, sw, sh);
+        cx.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        z.dataUrl = c.toDataURL('image/png');
+        z.w = Math.round((x1 - x0) * 10) / 10;
+        z.h = Math.round((y1 - y0) * 10) / 10;
+        ok++;
+      } catch (e) { /* 单块失败不影响别的 */ }
+    }
+    return ok > 0;
+  }
+
   /* ---------------------------------------------------------------- 主流程 */
 
   /**
@@ -716,6 +1405,8 @@
     const pdf = await pdfjs.getDocument({ data: data }).promise;
     const maxPages = Math.min(pdf.numPages, opts.maxPages || 200);
 
+    /* 图片资源池：页循环里就要往里塞（图片块只存 assetId，渲染时按 id 查） */
+    const assets = [];
     const pages = [];
     for (let p = 1; p <= maxPages; p++) {
       const page = await pdf.getPage(p);
@@ -741,16 +1432,92 @@
       try {
         if (items.length > 20) rulesH = await pageRulesH(page, viewport, yUp, pdfjs);
       } catch (e) { rulesH = null; }
+      /* ---- 图片还原：位图原样搬运；矢量图（森林图/流程图）光栅化 ---- */
+      let zones = null;
+      let figDbg = null;
+      /* 整页旋转兜底：这一页的文字层是转 90° 的，整页出图、正文留空 */
+      let fullImageZone = null;
+      const rotated = rotatedShare(deduped) >= 0.7;
+      /* 注意：这段必须放在 hasOps 判据**外面**。整页旋转的横版表往往整块画在
+       * Form XObject 里，collectDrawOps 取不到图元，hasOps 为假，于是以前根本没
+       * 走到图形识别分支，旋转文字只能被当成水平行硬排成碎片。 */
+      if (opts.detectImages !== false && rotated && deduped.length >= 12) {
+        try {
+          const pgItems = normalizePageCoords(deduped, viewport.width, viewport.height);
+          /* 页眉页脚不要烤进图里：它们是"页面家具"，Word 里另有页眉页脚区，
+           * 一起截进来就会和 Word 的页眉页脚重复（实测图里印着英文 Page 5 of 10）。 */
+          const H0 = viewport.height;
+          const bodyOnly = pgItems.filter(function (it) {
+            const flat = Math.abs(it.rot || 0) < 0.7;      // 水平的才可能是页眉页脚
+            if (!flat) return true;                        // 旋转的表体一律保留
+            return it.y0 > H0 * 0.05 && it.y1 < H0 * 0.95;
+          });
+          const z = wholePageZone(bodyOnly.length >= 6 ? bodyOnly : pgItems, viewport.width, H0);
+          if (z) {
+            /* Node 下没有 canvas：拿不到像素就退回普通流程（宁可乱也不丢内容） */
+            await rasterizeVectorZones(page, viewport, [z], pdfjs);
+            if (z.dataUrl) {
+              z.assetId = core.uid('img');
+              assets.push({ id: z.assetId, dataUrl: z.dataUrl, w: z.w, h: z.h, alt: '' });
+              zones = [z];
+              fullImageZone = z;
+            }
+          }
+        } catch (e) { fullImageZone = null; }
+      }
+      if (!fullImageZone && opts.detectImages !== false && items.length > 8) {
+        try {
+          const drawOps = await collectDrawOps(page, pdfjs);
+          const hasOps = drawOps && (drawOps.prims.length >= 6 || drawOps.images.length > 0);
+          if (hasOps) {
+            const bodyRef = filtered.medianSize >= 8 ? filtered.medianSize : 10.5;
+            const pgItems = normalizePageCoords(deduped, viewport.width, viewport.height);
+            /* 表格先用横线认出来：图形区判据要排除表格（表格数字也多，容易误判） */
+            let rtDown = [];
+            try {
+              const rt = tablesFromRules({
+                items: pgItems, rulesH: rulesH, width: viewport.width,
+                height: viewport.height, yUp: yUp, bodySize: bodyRef
+              });
+              rtDown = (rt || []).map(function (t) {
+                return yUp
+                  ? { y0: viewport.height - t.bot, y1: viewport.height - t.top }
+                  : { y0: t.top, y1: t.bot };
+              });
+            } catch (e) { rtDown = []; }
+            zones = detectFigureZones(pgItems, drawOps, viewport.width, viewport.height, bodyRef, rtDown, !!opts.debugFigures);
+            figDbg = detectFigureZones.last;
+            /* 位图不需要判据：它本来就是图。小 logo 由 bitmapZones 内部过滤。 */
+            zones = zones.concat(bitmapZones(drawOps, viewport.width, viewport.height));
+            const vec = zones.filter(function (z) { return z.kind === 'vector'; });
+            if (vec.length) {
+              /* Node 下没有 canvas：这里只是失败，下面的 dataUrl 判空会把它们跳过，
+               * 原来的文字保持不动（绝不因为出不了图就把内容删掉）。 */
+              await rasterizeVectorZones(page, viewport, vec, pdfjs);
+            }
+            for (const z of zones) {
+              /* 没有像素（Node 下没法光栅化 / 位图解码失败）就不出图，文字保持原样 */
+              if (!z.dataUrl) continue;
+              z.assetId = core.uid('img');
+              assets.push({ id: z.assetId, dataUrl: z.dataUrl, w: z.w, h: z.h, alt: z.alt || '' });
+            }          }
+        } catch (e) { zones = null; if (typeof console !== 'undefined' && console.warn) console.warn('FIGERR p' + p + ': ' + (e && e.message)); }
+      }
+      if (fullImageZone) { zones = [fullImageZone]; }
       pages.push({
         yUp: yUp,
         rulesH: rulesH,
         number: p, width: viewport.width, height: viewport.height,
-        items: normalizePageCoords(deduped, viewport.width, viewport.height),
+        items: fullImageZone ? [] : normalizePageCoords(deduped, viewport.width, viewport.height),
         /* 过滤前的原始项：filterMargins 会把页眉页脚当场丢掉，
          * 但我们要用它们还原 Word 的页眉页脚，所以留一份。 */
         rawItems: normalizePageCoords(items, viewport.width, viewport.height),
         medianSize: filtered.medianSize,
-        droppedByMargin: filtered.dropped || 0
+        droppedByMargin: filtered.dropped || 0,
+        zones: zones || [],
+        /* 整页旋转页：这一页只出一张图，文字层不参与正文 */
+        figWhole: fullImageZone || null,
+        figDebug: figDbg
       });
       if (opts.onProgress) opts.onProgress(p, maxPages);
     }
@@ -806,7 +1573,6 @@
       return best;
     })();
 
-    const assets = [];
     const blocks = [];
     /* 每页的"版式诊断信息"：行聚类结果与分栏推断。
      * 这是定位"阅读顺序错乱/句子被截断"问题的关键证据，
@@ -825,6 +1591,25 @@
       return (hi - lo) >= h * 0.62;
     };
     pages.forEach(function (pg, pageIdx) {
+      /* 整页旋转（横版大表）：只留一张整页图，别让旋转文字碎片混进正文 */
+      if (pg.figWhole) {
+        const z = pg.figWhole;
+        blocks.push({
+          id: core.uid('b'), type: 'image', assetId: z.assetId,
+          w: z.w, h: z.h, align: 'center', caption: '', alt: ''
+        });
+        if (opts.keepPageBreaks && pageIdx < pages.length - 1) {
+          blocks.push({ id: core.uid('b'), type: 'pagebreak' });
+        }
+        pageMeta.push({
+          number: pg.number, width: pg.width, height: pg.height,
+          columns: [], lines: [], lineCount: 0, wholeImage: true,
+          zones: [{ kind: 'vector', x0: Math.round(pg.figWhole.x0), x1: Math.round(pg.figWhole.x1),
+            y0: Math.round(pg.figWhole.y0down), y1: Math.round(pg.figWhole.y1down),
+            lines: 0, graphic: 0, has: !!pg.figWhole.dataUrl }]
+        });
+        return;
+      }
       if (!pg.items.length) {
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
         return;
@@ -857,7 +1642,7 @@
           for (const l of olines) { if (l.x0 < lx0) lx0 = l.x0; if (l.x1 > lx1) lx1 = l.x1; }
           if (!isFinite(lx0)) { lx0 = 0; lx1 = pg.width; }
           regions = [{
-            lines: olines, items: pg.items, spanning: true, depth: 0,
+            lines: olines, items: pg.items, spanning: true, depth: 0, rawSpace: true,
             box: { x0: lx0, x1: lx1, y0: 0, y1: pg.height },
             span: { x0: lx0, x1: lx1, width: Math.max(0, lx1 - lx0) },
             columns: [{ lines: olines }]
@@ -894,6 +1679,13 @@
         })),
         lines: allLines,
         lineCount: allLines.length,
+        /* 图片区（诊断用）：矩形 + 认出来的行数 + 矢量图元数 */
+        zones: (pg.zones || []).map(z => ({
+          kind: z.kind, x0: Math.round(z.x0), x1: Math.round(z.x1),
+          y0: Math.round(z.y0down), y1: Math.round(z.y1down),
+          lines: z.lineCount, graphic: z.graphic, has: !!z.dataUrl
+        })),
+        fig: pg.figDebug || null,
         /* 原始文字项的坐标直方图：用来判断"中缝在哪、为什么两栏没切开"。
          * 只记 x 起点的分布与样例，体积可控。 */
         itemCount: pg.items.length,
@@ -921,9 +1713,55 @@
       /* 有表格线的页（期刊三线表）：先把表格按横线整块还原，正文只保留表格
        * 之外的行，再按"表格上方 → 表格 → 表格下方"的顺序拼回去。 */
       const ruleTables = tablesFromRules(pg);
+      /* 图片区：这一页识别出来的图（矢量光栅化 / 位图）。
+       * 图片块只存 assetId + 显示尺寸，真正的像素在 assets 里。 */
+      /* dryFigures：Node 侧调试用 —— 没有像素也当成"有图"走一遍归属/剔除逻辑，
+       * 这样不装 canvas 也能验证图片块该出现在哪一段之前。默认关闭。 */
+      const pgZones = (pg.zones || []).filter(function (z) {
+        return z && (z.assetId || opts.dryFigures);
+      });
+      /* 认领图区只能靠几何，不能靠对象引用：layout.analyzePage 会把每个
+       * item 克隆一份再翻 y（见 layout.js 的 yUp 分支），region.lines 里
+       * 的 item 和图区建立时那批已经不是同一个对象，Set.has 恒为 false。 */
+      const yUpPage = pg.yUp !== false;
+      /* 两套坐标要分清：analyzePage 出来的区域行永远是 y 轴向下（yUp 页面
+       * 在布局里翻过一次），而"假区域"用的是 groupLines(pg.items) 的原始
+       * 坐标（y 轴向上）；pg.items 本身也是原始坐标。 */
+      /* analyzePage 翻 y 轴时用的是"本页内容底边"(max y1)，不是页高，所以区域
+       * 行的 y 被整体挪了一段：区域 y + yShift = 页面 y（向下）。不补这段偏移，
+       * 图区和区域行永远差着页眉页脚那么一截，认领和剔除都会漏。 */
+      let pgContentBottom = 0;
+      for (const it of pg.items) if (it.y1 > pgContentBottom) pgContentBottom = it.y1;
+      if (!(pgContentBottom > 0)) pgContentBottom = pg.height;
+      /* 合成页（yUp:false）本来就没翻过，不需要补偿 */
+      const yShift = (pg.yUp === false) ? 0 : (pg.height - pgContentBottom);
+      const inZoneItem = function (it, region) {
+        const raw = !!(region && region.rawSpace);
+        const cx = (it.x0 + it.x1) / 2;
+        let cy = (it.y0 + it.y1) / 2;
+        if (!raw) cy += yShift;                    // 区域坐标 → 页面坐标
+        const spaceUp = raw && yUpPage;
+        for (const z of pgZones) {
+          if (cx < z.x0 - 3 || cx > z.x1 + 3) continue;
+          const ya = (spaceUp ? z.y0 : z.y0down) - 3;
+          const yb = (spaceUp ? z.y1 : z.y1down) + 3;
+          if (cy >= ya && cy <= yb) return z;
+        }
+        return null;
+      };
+      const imageBlockOf = (z) => ({
+        id: core.uid('b'), type: 'image', assetId: z.assetId,
+        w: z.w, h: z.h, align: 'center', caption: '', alt: z.alt || ''
+      });
+      /* 图片所在的"阅读位置"：与区域/表格的 key 用同一套约定，才能和它们
+       * 一起排序（区域 box 恒为 y 轴向下，yUp 页面的 key 取负值）。 */
+      const zoneKey = (z) => {
+        const cy = (z.y0down + z.y1down) / 2;
+        return pg.yUp !== false ? -cy : cy;
+      };
       if (ruleTables && ruleTables.length) {
         const inTable = (it) => ruleTables.some(t => it.y0 >= t.top - 1 && it.y0 <= t.bot + 1);
-        const outside = pg.items.filter(it => !inTable(it));
+        const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
         const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false }) : [];
         const parts = [];
         for (const r of regs) {
@@ -937,6 +1775,11 @@
           if (!block) continue;
           const cy = (t.top + t.bot) / 2;
           parts.push({ key: pg.yUp !== false ? -cy : cy, blocks: [block] });
+        }
+        for (const z of pgZones) {
+          if (z.used) continue;
+          z.used = true;
+          parts.push({ key: zoneKey(z), blocks: [imageBlockOf(z)] });
         }
         parts.sort((a, b) => a.key - b.key);
         for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
@@ -1028,10 +1871,119 @@
         }
         pendingBand = null;
       };
+      /* ---- 页级认领图区 ----
+       * 一张森林图的文字会被 layout 切成好几块区域（左标签、中间图形、
+       * 右侧数字各成一栏），所以"哪个区域认领就只在那个区域剔除"是不够的：
+       * 其余区域照样会把图里的字排成正文。这里先在页级决定这张图算不算数、
+       * 由哪个区域负责出图，然后在每个区域里都剔除图区内的字。 */
+      const claimedZones = [];
+      const zoneOwner = new Map();
+      const zoneHits = function (z, region) {
+        if (!z.itemSet || !z.itemSet.size) return -1;
+        let n = 0;
+        for (const ln of (region.lines || [])) {
+          for (const it of (ln.items || [])) if (inZoneItem(it, region) === z) n++;
+        }
+        return n;
+      };
+      for (const z of pgZones) {
+        if (z.used) continue;
+        const isBitmap = !(z.itemSet && z.itemSet.size);
+        let total = 0;
+        for (const r of regions) { const n = zoneHits(z, r); if (n > 0) total += n; }
+        /* 命中的字太少说明这块"图区"压到的其实是正文，宁可不插图也不能吞字 */
+        if (!isBitmap && total < Math.max(2, Math.ceil(z.itemSet.size * 0.25))) continue;
+        z.used = true;
+        claimedZones.push(z);
+        let best = 0, bestHit = -1;
+        if (isBitmap) {
+          const cxz = (z.x0 + z.x1) / 2;
+          for (let k = 0; k < regions.length; k++) {
+            const bx0 = (regions[k].box && regions[k].box.x0 != null) ? regions[k].box.x0 : 0;
+            const bx1 = (regions[k].box && regions[k].box.x1 != null) ? regions[k].box.x1 : pg.width;
+            if (cxz >= bx0 - 8 && cxz <= bx1 + 8) { best = k; break; }
+          }
+        } else {
+          for (let k = 0; k < regions.length; k++) {
+            const n = zoneHits(z, regions[k]);
+            if (n > bestHit) { bestHit = n; best = k; }
+          }
+        }
+        zoneOwner.set(z, best);
+      }
+      if (opts.debugFigures) {
+        console.warn('FIGCLAIM p' + pg.number + ' zones=' + claimedZones.length + '/' + pgZones.length +
+          ' owner=' + claimedZones.map(function (z) { return zoneOwner.get(z); }).join(','));
+        for (const z of claimedZones) {
+          console.warn('ZONE p' + pg.number + ' x' + Math.round(z.x0) + '-' + Math.round(z.x1) +
+            ' ydown' + Math.round(z.y0down) + '-' + Math.round(z.y1down) + ' yup' + Math.round(z.y0) + '-' + Math.round(z.y1));
+        }
+        console.warn('SHIFT p' + pg.number + ' h=' + Math.round(pg.height) + ' bottom=' + Math.round(pgContentBottom) +
+          ' shift=' + Math.round(yShift) + ' yUp=' + (pg.yUp !== false) + ' items=' + pg.items.length);
+        for (const r of regions) {
+          for (const ln of (r.lines || [])) {
+            for (const it of (ln.items || [])) {
+              if (!/ART type|Study|Weight|logRR|Heterogeneity/.test(it.str || '')) continue;
+              console.warn('IT p' + pg.number + ' "' + String(it.str).slice(0, 14) + '" x' + Math.round(it.x0) + '-' +
+                Math.round(it.x1) + ' y' + Math.round(it.y0) + '-' + Math.round(it.y1) + ' raw=' + !!r.rawSpace +
+                ' in=' + (inZoneItem(it, r) ? 'Y' : 'N'));
+            }
+          }
+        }
+        figClaims.push({ page: pg.number, claimed: claimedZones.length, all: pgZones.length,
+          owner: claimedZones.map(function (z) { return zoneOwner.get(z); }) });
+      }
+      let regionIdx = -1;
       regions.forEach(function (region) {
+        regionIdx++;
         const regionBlocks = [];
-        const segs = segmentTableAndText(region.lines);
+        const myZones = claimedZones.filter(function (z) { return zoneOwner.get(z) === regionIdx; });
+        let zoneLines = region.lines;
+        if (claimedZones.length) {
+          const mine = new Set(claimedZones);
+          zoneLines = [];
+          for (const ln of (region.lines || [])) {
+            const kept = (ln.items || []).filter(function (it) {
+              const z = inZoneItem(it, region);
+              return !(z && mine.has(z));
+            });
+            if (!kept.length) continue;
+            zoneLines.push(Object.assign({}, ln, { items: kept }));
+          }
+        }
+        /* 图片按 y 插入：一行一行往上读，遇到图就先出图。
+         * 图区是页面坐标，分段行是区域坐标，比较前统一换到区域坐标。 */
+        const zoneTopRegion = function (z) { return z.y0down - yShift; };
+        const zq = myZones.slice().sort(function (a, b) { return zoneTopRegion(a) - zoneTopRegion(b); });
+        /* 栏里的图不能按整页宽画：Word 不会等比缩小，图会顶出栏外把版心撑歪。
+         * 这里按本栏宽度等比缩一次，交给 render-docx 的就是"能放进栏里"的尺寸。 */
+        const span0 = columnSpan(region);
+        const pushZoneImg = function (z) {
+          const b = imageBlockOf(z);
+          if (b && !region.spanning && !region.rawSpace && span0.width > 40 && b.w > span0.width - 2) {
+            const k = (span0.width - 2) / b.w;
+            b.w = Math.round(b.w * k * 10) / 10;
+            b.h = Math.round(b.h * k * 10) / 10;
+          }
+          if (b) regionBlocks.push(b);
+        };
+        const takeZonesBefore = function (y) {
+          while (zq.length && zoneTopRegion(zq[0]) <= y + 3) pushZoneImg(zq.shift());
+        };
+        /* 假区域的行是原始坐标（y 轴向上），和 zone.y0down 不是一个方向，
+         * 混着比大小必然插错位置 —— 这条路直接先出图（这种页本来就是兜底）。 */
+        if (region.rawSpace) {
+          while (zq.length) pushZoneImg(zq.shift());
+        }
+        const segs = segmentTableAndText(zoneLines);
         for (const seg of segs) {
+          const segLines = seg.lines || [];
+          let segTop = Infinity;
+          for (const l of segLines) {
+            const y = (l.y0 != null) ? l.y0 : l.y;
+            if (typeof y === 'number' && y < segTop) segTop = y;
+          }
+          if (isFinite(segTop)) takeZonesBefore(segTop);
           if (seg.kind === 'table') {
             /* 表题（"TABLE 2 …"/"Figure 3 …"）被 detectTable 内部剔掉了，
              * 但它本身是正文的一部分：单独还原成一段放在表格前面，
@@ -1053,16 +2005,24 @@
           }
           const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
           for (const para of paras) {
+            /* 图可能夹在同一文本段的中间（一页里 Fig.3 在上、Fig.4 在中、正文在下）。
+             * 只在段首插会让中间那张图掉到整页末尾，所以逐段比 y。 */
+            let pTop = Infinity;
+            for (const ln of (para.lines || [])) if (typeof ln.y0 === 'number' && ln.y0 < pTop) pTop = ln.y0;
+            if (isFinite(pTop)) takeZonesBefore(pTop);
             const b = paragraphToIR(para, bodySize, region);
             if (b) regionBlocks.push(b);
           }
         }
+        while (zq.length) pushZoneImg(zq.shift());
         if (!regionBlocks.length) return;
         /* 判"通栏"要用稳健边界：个别跨整版的行（页眉跑页、底部脚注）不应把
          * 窄侧栏/宽正文栏误判成通栏而拍平。spanning 由 layout 明确标记，
          * 所以这里不再用 min/max 包围盒兜底。 */
         const span = columnSpan(region);
-        const isWide = region.spanning || span.width > pg.width * 0.82;
+        /* 图比一栏宽（森林图、PRISMA 流程图）时也不能塞进栏里：整幅图会溢出 */
+        const widePic = myZones.some(function (z) { return (z.x1 - z.x0) > pg.width * 0.6; });
+        const isWide = region.spanning || span.width > pg.width * 0.82 || widePic;
         if (isWide) {
           flushBand();
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
@@ -1085,8 +2045,21 @@
         pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
       flushBand();
-      // 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）
-      if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
+      /* 没被认领的图区不要再硬塞进结果：认领失败多半是"图区的框压到了正文"，
+       * 这时正文没有被剔除，再补一张图就是图和字重复。宁可漏图也不能重字。 */
+      if (opts.debugFigures) {
+        for (const z of pgZones) {
+          if (!z.used) console.warn('FIGSKIP p' + pg.number + ' ' + Math.round(z.x1 - z.x0) + 'x' +
+            Math.round(z.y1down - z.y0down) + 'pt');
+        }
+      }
+      /* 页与页之间保留分页（保证打印/导出后分页位置与原 PDF 一致）。
+       * 例外：这一页含插图的，不补分页。图比文字占地方，按原来"满页"判据补分页，
+       * 下一页开头会被顶到新页，只剩两三行孤字（实测 2 行的孤页）。让文字自然
+       * 接着往下排，读起来才顺。 */
+      const shownZones = (pgZones || []).filter(function (z) { return !!z.dataUrl; });
+      if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length &&
+          !shownZones.length && pageFilled(pg.items, pg.height)) {
         blocks.push({ id: core.uid('b'), type: 'pagebreak' });
       }
     });
@@ -1618,6 +2591,8 @@
     estimateMargins, dedupeTextLayers,
     /* 仅测试用：直接验证"表格线"通道的分组/行带/列聚类逻辑 */
     __tablesFromRules: tablesFromRules,
-    __cellTextOf: cellTextOf
+    __cellTextOf: cellTextOf,
+    __figDebug: function () { return lastFigDebug; },
+    __figClaims: function () { return figClaims; }
   };
 });
