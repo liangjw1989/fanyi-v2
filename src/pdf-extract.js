@@ -2021,6 +2021,18 @@
       /* 有表格线的页（期刊三线表）：先把表格按横线整块还原，正文只保留表格
        * 之外的行，再按"表格上方 → 表格 → 表格下方"的顺序拼回去。 */
       const ruleTables = tablesFromRules(pg);
+      if (typeof process !== 'undefined' && process.env && process.env.DBG_TB) {
+        console.error('[TB] page=' + ((pg.pageNo != null ? pg.pageNo : (pages.indexOf(pg) + 1))) +
+          ' rules=' + ((pg.rulesH || []).length) + ' tables=' + ((ruleTables || []).length));
+        for (const t of ruleTables || []) {
+          console.error('  [TB] cols=' + t.colCount + ' rows=' + t.grid.length +
+            ' top=' + Math.round(t.top) + ' bot=' + Math.round(t.bot) +
+            ' walls=' + (t.walls || []).map(function (w) { return Math.round(w); }).join(',') +
+            ' cells0=' + t.grid.slice(0, 3).map(function (r) {
+              return r.map(function (c) { return c && c.items ? String(c.items[0].str || '').slice(0, 8) : '·'; }).join('/');
+            }).join(' | '));
+        }
+      }
       /* 图片区：这一页识别出来的图（矢量光栅化 / 位图）。
        * 图片块只存 assetId + 显示尺寸，真正的像素在 assets 里。 */
       /* dryFigures：Node 侧调试用 —— 没有像素也当成"有图"走一遍归属/剔除逻辑，
@@ -2081,15 +2093,21 @@
         for (const t of ruleTables) {
           const block = tableToIR(t, bodySize);
           if (!block) continue;
-          const cy = (t.top + t.bot) / 2;
-          parts.push({ key: pg.yUp !== false ? -cy : cy, blocks: [block] });
+          /* 按"表格上沿"排，不按中心 y：并排两张表的中心 y 恰好错开，
+           * 用中心会把右表排到左表前面（Nature Table 1 实测）。同高时按 x。 */
+          const y = pg.yUp !== false ? -t.bot : t.top;
+          parts.push({ key: y, key2: (t.x0 || 0), blocks: [block] });
         }
         for (const z of pgZones) {
           if (z.used) continue;
           z.used = true;
           parts.push({ key: zoneKey(z), blocks: [imageBlockOf(z)] });
         }
-        parts.sort((a, b) => a.key - b.key);
+        parts.sort((a, b) => {
+          const d = a.key - b.key;
+          if (Math.abs(d) > 2) return d;
+          return (a.key2 || 0) - (b.key2 || 0);
+        });
         for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
         if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
           blocks.push({ id: core.uid('b'), type: 'pagebreak' });
@@ -2860,7 +2878,8 @@
         return {
           top: Math.min.apply(null, bands.map(b => b.lo)),
           bot: Math.max.apply(null, bands.map(b => b.hi)),
-          grid: grid, colCount: colCount, walls: walls, quality: 1, fromRules: true
+          grid: grid, colCount: colCount, walls: walls, quality: 1, fromRules: true,
+          x0: g.x0, x1: g.x1
         };
       };
       /* 并排两张表（Nature 的 Table 1 ｜ Table 1 continued）：共用同样的横线，
@@ -2893,7 +2912,15 @@
     }
     if (!tables.length) return null;
     /* 按视觉顺序（页面自上而下）返回 */
-    tables.sort((a, b) => yUp ? (b.top - a.top) : (a.top - b.top));
+    /* 视觉顺序：y-up 页面里 y 越大越靠上，所以"表格上沿"是 bot 而不是 top
+     * （用 top 排会把并排的右表排到左表前面，实测 Nature Table 1 就是反的）。
+     * 上沿相同（并排两表）时按 x 从左到右。 */
+    const visTop = (t) => (yUp ? -t.bot : t.top);
+    tables.sort((a, b) => {
+      const d = visTop(a) - visTop(b);
+      if (Math.abs(d) > 2) return d;
+      return (a.x0 || 0) - (b.x0 || 0);
+    });
     return tables;
   }
 
