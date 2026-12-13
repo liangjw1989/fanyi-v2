@@ -2779,13 +2779,12 @@
         if (last && Math.abs(last[last.length - 1].y - b.y) < maxRunGap) last.push(b);
         else runs.push([b]);
       }
-      for (const bands of runs) {
-        /* 单行带也可以是合法表格（只有一条数据行的表），不能因为"只有 1 行"丢掉 */
-        if (!bands.length) continue;
-        /* 列锚点：取单元格数最多的那条带（通常是表头）*/
+      /* 由一批行带造一张表（列锚点取单元格最多的那条带，通常是表头）*/
+      const mkTable = (bands) => {
+        if (!bands || !bands.length) return null;
         let anchorBand = bands[0];
         for (const b of bands) if (b.cells.length > anchorBand.cells.length) anchorBand = b;
-        if (anchorBand.cells.length < 3) continue;
+        if (anchorBand.cells.length < 3) return null;
         const anchors = anchorBand.cells.map(c => (c.x0 + c.x1) / 2).sort((a, b) => a - b);
         const colCount = anchors.length;
         const grid = bands.map(b => {
@@ -2817,11 +2816,53 @@
         /* 列分界 = 相邻锚点中点 */
         const walls = [];
         for (let i = 1; i < colCount; i++) walls.push((anchors[i - 1] + anchors[i]) / 2);
-        tables.push({
+        return {
           top: Math.min.apply(null, bands.map(b => b.lo)),
           bot: Math.max.apply(null, bands.map(b => b.hi)),
           grid: grid, colCount: colCount, walls: walls, quality: 1, fromRules: true
-        });
+        };
+      };
+      /* 并排两张表（Nature 的 Table 1 ｜ Table 1 continued）：共用同样的横线，
+       * 会被当成一张 6 列表，左右两表被压成同一行。若某个 x 位置在所有行带里
+       * 都没有任何单元格跨过（真正的栏间空档），就在那里切开成两张表。 */
+      const findGutter = (bands) => {
+        const cand = [];
+        for (const b of bands) {
+          const cs = b.cells.slice().sort((a, c) => a.x0 - c.x0);
+          for (let i = 1; i < cs.length; i++) {
+            const gap = cs[i].x0 - cs[i - 1].x1;
+            if (gap >= 12) cand.push((cs[i - 1].x1 + cs[i].x0) / 2);
+          }
+        }
+        for (const gx of cand) {
+          const blocked = bands.some(b => b.cells.some(c => c.x0 < gx && c.x1 > gx));
+          if (blocked) continue;
+          const leftCols = bands[0].cells.filter(c => (c.x0 + c.x1) / 2 < gx).length;
+          const rightCols = bands[0].cells.filter(c => (c.x0 + c.x1) / 2 >= gx).length;
+          if (leftCols >= 2 && rightCols >= 2) return gx;
+        }
+        return null;
+      };
+      for (const bands of runs) {
+        /* 单行带也可以是合法表格（只有一条数据行的表），不能因为"只有 1 行"丢掉 */
+        if (!bands.length) continue;
+        const gx = findGutter(bands);
+        if (gx) {
+          const sideBands = (side) => bands
+            .map(b => {
+              const cells = b.cells.filter(c => side === 'L'
+                ? (c.x0 + c.x1) / 2 < gx : (c.x0 + c.x1) / 2 >= gx);
+              return cells.length ? { lo: b.lo, hi: b.hi, cells: cells, y: b.y } : null;
+            })
+            .filter(Boolean);
+          const tL = mkTable(sideBands('L'));
+          const tR = mkTable(sideBands('R'));
+          if (tL) tables.push(tL);
+          if (tR) tables.push(tR);
+          if (tL || tR) continue;
+        }
+        const one = mkTable(bands);
+        if (one) tables.push(one);
       }
     }
     if (!tables.length) return null;
