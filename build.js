@@ -91,6 +91,16 @@ if (i < 0 || j < 0) { console.error('找不到模块引用位置'); process.exit
 const jEnd = j + last.length;
 let bundled = html.slice(0, i) + inline + html.slice(jEnd);
 
+/* ---- 3a. 引擎版本号：src/core.js 里写死的 VERSION 统一成构建版本 ----
+ * 以前这一步靠人手动替换；漏了就出现"页面显示 2.0.0"的老坑。
+ * 顺带保证写盘一定是 UTF-8（用 PowerShell 改这一行曾把整份文件二次编码成乱码）。 */
+const coreVersionRe = /const VERSION = '2\.0\.0';/;
+if (coreVersionRe.test(bundled)) {
+  bundled = bundled.replace(coreVersionRe, "const VERSION = '" + pkgVersion + "';");
+} else {
+  console.warn('⚠ src/core.js 的 VERSION 占位符没找到，检查是否已被改写');
+}
+
 /* ---- 3b. 版权水印：构建时写入，运行时只读校验 ---- */
 const crypto = require('crypto');
 const banner = [
