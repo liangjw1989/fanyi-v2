@@ -2073,12 +2073,12 @@
         id: core.uid('b'), type: 'image', assetId: z.assetId,
         w: z.w, h: z.h, align: 'center', caption: '', alt: z.alt || ''
       });
-      /* 图片所在的"阅读位置"：与区域/表格的 key 用同一套约定，才能和它们
-       * 一起排序（区域 box 恒为 y 轴向下，yUp 页面的 key 取负值）。 */
-      const zoneKey = (z) => {
-        const cy = (z.y0down + z.y1down) / 2;
-        return pg.yUp !== false ? -cy : cy;
-      };
+      /* 这一页所有"参与者"的排序 key 统一用 **y 轴向下** 的页面坐标：
+       * 小的 key = 页面上方。区域 box、图区的 y0down/y1down 都已经是这个空间，
+       * 表格要自己从 y-up 换算（height - bot = 上沿的 y-down）。
+       * 以前区域 key 用 -cy、表格用 -bot（y-up），两套空间混着比，表题被排到
+       * 表格后面就是这么来的（Nature Table 1 实测）。 */
+      const zoneKey = (z) => (z.y0down + z.y1down) / 2;
       if (ruleTables && ruleTables.length) {
         const inTable = (it) => ruleTables.some(t => it.y0 >= t.top - 1 && it.y0 <= t.bot + 1);
         const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
@@ -2088,14 +2088,14 @@
           const bs = flatBlocksOf([r], bodySize);
           if (!bs.length) continue;
           const cy = ((r.box && r.box.y0 != null ? r.box.y0 : 0) + (r.box && r.box.y1 != null ? r.box.y1 : 0)) / 2;
-          parts.push({ key: pg.yUp !== false ? -cy : cy, blocks: bs });
+          parts.push({ key: cy, blocks: bs });
         }
         for (const t of ruleTables) {
           const block = tableToIR(t, bodySize);
           if (!block) continue;
           /* 按"表格上沿"排，不按中心 y：并排两张表的中心 y 恰好错开，
            * 用中心会把右表排到左表前面（Nature Table 1 实测）。同高时按 x。 */
-          const y = pg.yUp !== false ? -t.bot : t.top;
+          const y = pg.yUp !== false ? (pg.height - t.bot) : t.top;
           parts.push({ key: y, key2: (t.x0 || 0), blocks: [block] });
         }
         for (const z of pgZones) {
@@ -2109,6 +2109,13 @@
           return (a.key2 || 0) - (b.key2 || 0);
         });
         for (const pt of parts) blocks.push.apply(blocks, pt.blocks);
+        if (typeof process !== 'undefined' && process.env && process.env.DBG_TB) {
+          console.error('  [ORD] page=' + (pageIdx + 1) + ' ' + parts.map(function (p) {
+            const b0 = p.blocks[0];
+            const s = b0 && (b0.type === 'table' ? ('TABLE ' + ((b0.rows || []).length) + 'x' + (b0.cols || b0.colCount || '')) : String(b0.text || '').slice(0, 14));
+            return Math.round(p.key) + ':' + s;
+          }).join(' | '));
+        }
         if (opts.keepPageBreaks && pageIdx < pages.length - 1 && blocks.length && pageFilled(pg.items, pg.height)) {
           blocks.push({ id: core.uid('b'), type: 'pagebreak' });
         }
