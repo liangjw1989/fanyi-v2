@@ -2088,7 +2088,11 @@
           const bs = flatBlocksOf([r], bodySize);
           if (!bs.length) continue;
           const cy = ((r.box && r.box.y0 != null ? r.box.y0 : 0) + (r.box && r.box.y1 != null ? r.box.y1 : 0)) / 2;
-          parts.push({ key: cy, blocks: bs });
+          /* 一个区域可能同时包含"表格上方的表题"和"表格下方的正文"，
+           * 用区域中心当一个 key 会把表题甩到表格后面。逐块按自己的首行 y 排。 */
+          for (const b of bs) {
+            parts.push({ key: (typeof b._y === 'number' ? b._y : cy), blocks: [b] });
+          }
         }
         for (const t of ruleTables) {
           const block = tableToIR(t, bodySize);
@@ -2938,16 +2942,22 @@
       const lines = region.lines || [];
       if (!lines.length) continue;
       const segs = segmentTableAndText(lines);
+      const lineY = (ln) => {
+        if (!ln) return null;
+        if (typeof ln.y0 === 'number') return ln.y0;
+        if (typeof ln.y === 'number') return ln.y;
+        return null;
+      };
       for (const seg of segs) {
         if (seg.kind === 'table') {
           const block = tableToIR(seg.table, bodySize);
-          if (block) out.push(block);
+          if (block) { block._y = lineY(seg.lines[0]); out.push(block); }
           continue;
         }
         const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
         for (const para of paras) {
           const b = paragraphToIR(para, bodySize, region);
-          if (b) out.push(b);
+          if (b) { b._y = lineY((para.lines && para.lines[0]) || seg.lines[0]); out.push(b); }
         }
       }
     }

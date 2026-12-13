@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.28
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.29
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -570,7 +570,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.28';
+  const VERSION = '2.9.29';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -5165,7 +5165,11 @@
           const bs = flatBlocksOf([r], bodySize);
           if (!bs.length) continue;
           const cy = ((r.box && r.box.y0 != null ? r.box.y0 : 0) + (r.box && r.box.y1 != null ? r.box.y1 : 0)) / 2;
-          parts.push({ key: cy, blocks: bs });
+          /* 一个区域可能同时包含"表格上方的表题"和"表格下方的正文"，
+           * 用区域中心当一个 key 会把表题甩到表格后面。逐块按自己的首行 y 排。 */
+          for (const b of bs) {
+            parts.push({ key: (typeof b._y === 'number' ? b._y : cy), blocks: [b] });
+          }
         }
         for (const t of ruleTables) {
           const block = tableToIR(t, bodySize);
@@ -6015,16 +6019,22 @@
       const lines = region.lines || [];
       if (!lines.length) continue;
       const segs = segmentTableAndText(lines);
+      const lineY = (ln) => {
+        if (!ln) return null;
+        if (typeof ln.y0 === 'number') return ln.y0;
+        if (typeof ln.y === 'number') return ln.y;
+        return null;
+      };
       for (const seg of segs) {
         if (seg.kind === 'table') {
           const block = tableToIR(seg.table, bodySize);
-          if (block) out.push(block);
+          if (block) { block._y = lineY(seg.lines[0]); out.push(block); }
           continue;
         }
         const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
         for (const para of paras) {
           const b = paragraphToIR(para, bodySize, region);
-          if (b) out.push(b);
+          if (b) { b._y = lineY((para.lines && para.lines[0]) || seg.lines[0]); out.push(b); }
         }
       }
     }
@@ -6434,7 +6444,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.28 | sha256:243708a628ddc745 | 2026-12-13 -->
+<!-- build: v2.9.29 | sha256:dc6308a8ccb172bf | 2026-12-13 -->
 </body></html>`;
   }
 
@@ -9604,7 +9614,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.28';
+  const VERSION = '2.9.29';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
