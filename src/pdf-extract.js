@@ -829,7 +829,41 @@
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
         return;
       }
-      const regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false });
+      let regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false });
+      /* 版式自适应兜底：真两栏是"左右分开"的，横向不会互相压住。若识别出的区域
+       * 横向大量重叠，说明这页被按缩进竖着切碎了（BMC 首页摘要框、各种不齐的
+       * 左缩进都会触发），再按分栏排就会让文字互相穿插 —— 这时退回单栏阅读顺序。 */
+      if (regions && regions.length > 1) {
+        const bx = (r) => (r.span && r.span.width ? r.span : (r.box || { x0: 0, x1: pg.width }));
+        let overlapPairs = 0, disjointPairs = 0;
+        for (let i = 0; i < regions.length; i++) {
+          for (let j = i + 1; j < regions.length; j++) {
+            const a = bx(regions[i]), b = bx(regions[j]);
+            const ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+            const narrow = Math.min(a.x1 - a.x0, b.x1 - b.x0);
+            if (narrow > 0 && ov > narrow * 0.4) overlapPairs++;
+            else if ((b.x0 - a.x1) > -2 || (a.x0 - b.x1) > -2) disjointPairs++;
+          }
+        }
+        /* 判"假分栏"：没有任何一对区域是左右分开的，却有互相压住的 —— 典型是
+         * 单栏页面被按缩进竖切成几条。真两栏至少有一对是左右分开的（标题带压住
+         * 两栏也没关系，栏与栏之间总是分开的），所以这个判据不会误伤正常版式。 */
+        const fake = overlapPairs > 0 && disjointPairs === 0 && regions.length >= 3;
+        if (fake) {
+          const raw = layout.groupLines(pg.items) || [];
+          /* groupLines 按 y0 升序；本页若 y 轴向上（yUp），阅读顺序要反过来 */
+          const olines = (pg.yUp === false) ? raw : raw.slice().sort(function (a, b) { return b.y0 - a.y0; });
+          let lx0 = Infinity, lx1 = -Infinity;
+          for (const l of olines) { if (l.x0 < lx0) lx0 = l.x0; if (l.x1 > lx1) lx1 = l.x1; }
+          if (!isFinite(lx0)) { lx0 = 0; lx1 = pg.width; }
+          regions = [{
+            lines: olines, items: pg.items, spanning: true, depth: 0,
+            box: { x0: lx0, x1: lx1, y0: 0, y1: pg.height },
+            span: { x0: lx0, x1: lx1, width: Math.max(0, lx1 - lx0) },
+            columns: [{ lines: olines }]
+          }];
+        }
+      }
       /* 汇总本页所有区域的行与分栏，供诊断使用。
        * 注意：layout 的行对象字段是 x0/y0/x1/y1（不是 x/y/leftEdge），
        * 之前取错字段导致诊断报告里所有坐标都是 0。 */
@@ -918,6 +952,19 @@
        * 于是窄侧栏 + 宽正文栏会被误判成"通栏"而拍平 —— 这正是
        * 「左右比例有欠缺」的根因。这里改用行左起点的众数定位栏的左边界，
        * 再取这些行的右端点 90 分位数作右边界。 */
+      /* 区域在阅读方向上的纵向范围（yUp 时 y 越大越靠上，取 min/max 即可）。
+       * 用来区分"并排两栏"（纵向重叠）与"上下堆叠的版带"（纵向不重叠）。 */
+      const regionBandY = (region) => {
+        let lo = Infinity, hi = -Infinity;
+        for (const l of (region && region.lines) || []) {
+          const a = (typeof l.y0 === "number") ? l.y0 : l.y;
+          const b = (typeof l.y1 === "number") ? l.y1 : l.y;
+          if (typeof a === "number" && a < lo) lo = a;
+          if (typeof b === "number" && b > hi) hi = b;
+        }
+        if (!isFinite(lo) || !isFinite(hi)) return [0, 0];
+        return [lo, hi];
+      };
       const columnSpan = (region) => {
         if (region && region.span && region.span.width > 0) return region.span;
         if (layout && layout.robustSpan) return layout.robustSpan(region.lines || []);
@@ -1021,10 +1068,19 @@
           blocks.push(...regionBlocks);                 // 通栏内容直接平铺
           return;
         }
-        if (!pendingBand) pendingBand = { groups: [], x0: span.x0, x1: span.x1 };
+        if (!pendingBand) pendingBand = { groups: [], x0: span.x0, x1: span.x1, y0: regionBandY(region)[0], y1: regionBandY(region)[1] };
         else {
+          /* 只做"上下堆叠就另起一带"的判定；横向重叠交给页面级兜底（见上方 fake 判定），
+           * 这里再判一次会把真实双栏（栏与栏有轻微交叠）误拆，导致表格丢失。 */
+          const ry = regionBandY(region);
+          if (ry[1] < pendingBand.y0 - Math.max(6, bodySize * 0.8) || ry[0] > pendingBand.y1 + Math.max(6, bodySize * 0.8)) {
+            flushBand();
+            pendingBand = { groups: [], x0: span.x0, x1: span.x1, y0: ry[0], y1: ry[1] };
+          }
           pendingBand.x0 = Math.min(pendingBand.x0, span.x0);
           pendingBand.x1 = Math.max(pendingBand.x1, span.x1);
+          pendingBand.y0 = Math.min(pendingBand.y0, ry[0]);
+          pendingBand.y1 = Math.max(pendingBand.y1, ry[1]);
         }
         pendingBand.groups.push({ width: Math.round(span.width * 10) / 10, blocks: regionBlocks });
       });
