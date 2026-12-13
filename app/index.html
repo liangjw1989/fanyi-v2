@@ -548,7 +548,7 @@
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.23';
+  const VERSION = '2.9.24';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
@@ -854,10 +854,14 @@
       const btns = [];
       if (isPrint) {
         btns.push(`<button class="btn btn-outline btn-sm preview-btn" data-id="${f.id}">预览</button>`);
-        btns.push(`<button class="btn btn-primary btn-sm print-btn" data-id="${f.id}">🖨 打印为 PDF</button>`);
       }
       if (isFile) {
         btns.push(`<button class="btn btn-primary btn-sm download-btn2" data-id="${f.id}">下载</button>`);
+      }
+      /* Word 结果也能顺手存成 PDF：打印窗口用的是同一份排版 HTML，
+         PDF 里的字仍是真文字（可选中、可搜索），只是要走一次"另存为 PDF"。 */
+      if ((isPrint || fmt === 'docx') && f.html) {
+        btns.push(`<button class="btn btn-outline btn-sm print-btn" data-id="${f.id}">🖨 另存为 PDF</button>`);
       }
       btns.push(`<button class="btn btn-danger btn-sm remove-completed" data-id="${f.id}">删除</button>`);
       return `

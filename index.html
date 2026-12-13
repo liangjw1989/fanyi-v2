@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.23
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.24
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -570,7 +570,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.23';
+  const VERSION = '2.9.24';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -3663,15 +3663,71 @@
    */
   function mergeContinuationParagraphs(list) {
     const out = [];
-    for (const b of list) {
+    /* 跨页拼接时，中文译文常常在页尾留下一个连接词（"…提取数据，并"）
+     * 或下一页直接接从句（"分歧通过讨论…"），硬拼成"并分歧"读不通。
+     * 中文之间改用逗号衔接，并吃掉页尾的悬空连接词；西文仍走 smartJoin。 */
+    const joinCont = (a, b) => {
+      const x0 = String(a || '');
+      const y0 = String(b || '');
+      if (!/[\u4e00-\u9fa5]/.test(x0)) return core.smartJoin([x0, y0]);
+      let x = x0.replace(/[\s，,、；;：:]+$/, '');
+      const m = x.match(/(以及|并且|或者|并|和|与|及|或)$/);
+      if (m && x.length > m[1].length) x = x.slice(0, -m[1].length);
+      return x + '，' + y0.replace(/^[\s，,、]+/, '');
+    };
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
       const prev = out.length ? out[out.length - 1] : null;
+      /* 上一块可能是"双栏容器"：真正接续的段落在它最后一栏里 */
+      const prevTail = (x) => {
+        if (!x) return null;
+        if (x.type !== 'container') return x;
+        const cols = x.columns || [];
+        for (let c = cols.length - 1; c >= 0; c--) {
+          const bs = (cols[c] && cols[c].blocks) || [];
+          if (bs.length) return bs[bs.length - 1];
+        }
+        return null;
+      };
+      /* 跨页续段：期刊正文一句被分页切成两半时，下一页的第一段是以小写字母
+       * 起头的半句（Nature 方法学那页就是 "…consultation with" ｜ "disagreements
+       * resolved…"）。保留 pagebreak 会让这句话在页首孤零零地出现，读者接不上。
+       * 只在"上一段没写完 + 下一段明显是续写"时跨一页合并，其它分页照旧。 */
+      /* 下一页开头可能是"双栏容器"：真正的续段在容器第一栏的第一段里 */
+      const firstLeaf = (c) => {
+        if (!c) return null;
+        if (c.type !== 'container') return { block: c, arr: null };
+        for (const col of (c.columns || [])) {
+          const bs = (col && col.blocks) || [];
+          if (bs.length) return { block: bs[0], arr: bs };
+        }
+        return null;
+      };
+      const tail = prevTail(prev);
+      const head = firstLeaf(list[i + 1]);
+      if (b && b.type === 'pagebreak' && tail && tail.type === 'paragraph' &&
+          !tail._sealed && tail.runs && !endsSentence(textOfBlock(tail)) &&
+          head && head.block && head.block.type === 'paragraph' && head.block.runs &&
+          (tail.size || 0) === (head.block.size || 0) &&
+          looksContinuation(textOfBlock(head.block))) {
+        tail.runs = [{ t: joinCont(textOfBlock(tail), textOfBlock(head.block)) }];
+        if (head.arr) {
+          head.arr.splice(head.arr.indexOf(head.block), 1);      // 从下一页容器里摘掉
+          const host = list[i + 1];
+          const empty = !((host && host.columns) || []).some(c => ((c && c.blocks) || []).length);
+          if (empty) i++;
+        } else {
+          i++;
+        }
+        continue;                      // pagebreak 本身不输出
+      }
       if (prev && prev.type === 'paragraph' && b && b.type === 'paragraph' &&
           !prev._sealed && prev.runs && b.runs &&
           (prev.size || 0) === (b.size || 0)) {
         const pt = textOfBlock(prev), bt = textOfBlock(b);
         if (pt && bt && !endsSentence(pt) && looksContinuation(bt)) {
           /* 行内样式跟着原段走：续段只是同一句的后半截，样式差异可忽略 */
-          prev.runs = [{ t: core.smartJoin([pt, bt]) }];
+          prev.runs = [{ t: joinCont(pt, bt) }];
           prev.size = Math.max(prev.size || 0, b.size || 0) || prev.size;
           continue;
         }
@@ -6277,7 +6333,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.23 | sha256:12e1395c3e6e3c59 | 2026-12-13 -->
+<!-- build: v2.9.24 | sha256:f1f22c11c8bb7d94 | 2026-12-13 -->
 </body></html>`;
   }
 
@@ -9447,7 +9503,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.23';
+  const VERSION = '2.9.24';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
@@ -9753,10 +9809,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       const btns = [];
       if (isPrint) {
         btns.push(`<button class="btn btn-outline btn-sm preview-btn" data-id="${f.id}">预览</button>`);
-        btns.push(`<button class="btn btn-primary btn-sm print-btn" data-id="${f.id}">🖨 打印为 PDF</button>`);
       }
       if (isFile) {
         btns.push(`<button class="btn btn-primary btn-sm download-btn2" data-id="${f.id}">下载</button>`);
+      }
+      /* Word 结果也能顺手存成 PDF：打印窗口用的是同一份排版 HTML，
+         PDF 里的字仍是真文字（可选中、可搜索），只是要走一次"另存为 PDF"。 */
+      if ((isPrint || fmt === 'docx') && f.html) {
+        btns.push(`<button class="btn btn-outline btn-sm print-btn" data-id="${f.id}">🖨 另存为 PDF</button>`);
       }
       btns.push(`<button class="btn btn-danger btn-sm remove-completed" data-id="${f.id}">删除</button>`);
       return `

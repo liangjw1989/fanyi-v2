@@ -586,15 +586,71 @@
    */
   function mergeContinuationParagraphs(list) {
     const out = [];
-    for (const b of list) {
+    /* 跨页拼接时，中文译文常常在页尾留下一个连接词（"…提取数据，并"）
+     * 或下一页直接接从句（"分歧通过讨论…"），硬拼成"并分歧"读不通。
+     * 中文之间改用逗号衔接，并吃掉页尾的悬空连接词；西文仍走 smartJoin。 */
+    const joinCont = (a, b) => {
+      const x0 = String(a || '');
+      const y0 = String(b || '');
+      if (!/[\u4e00-\u9fa5]/.test(x0)) return core.smartJoin([x0, y0]);
+      let x = x0.replace(/[\s，,、；;：:]+$/, '');
+      const m = x.match(/(以及|并且|或者|并|和|与|及|或)$/);
+      if (m && x.length > m[1].length) x = x.slice(0, -m[1].length);
+      return x + '，' + y0.replace(/^[\s，,、]+/, '');
+    };
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
       const prev = out.length ? out[out.length - 1] : null;
+      /* 上一块可能是"双栏容器"：真正接续的段落在它最后一栏里 */
+      const prevTail = (x) => {
+        if (!x) return null;
+        if (x.type !== 'container') return x;
+        const cols = x.columns || [];
+        for (let c = cols.length - 1; c >= 0; c--) {
+          const bs = (cols[c] && cols[c].blocks) || [];
+          if (bs.length) return bs[bs.length - 1];
+        }
+        return null;
+      };
+      /* 跨页续段：期刊正文一句被分页切成两半时，下一页的第一段是以小写字母
+       * 起头的半句（Nature 方法学那页就是 "…consultation with" ｜ "disagreements
+       * resolved…"）。保留 pagebreak 会让这句话在页首孤零零地出现，读者接不上。
+       * 只在"上一段没写完 + 下一段明显是续写"时跨一页合并，其它分页照旧。 */
+      /* 下一页开头可能是"双栏容器"：真正的续段在容器第一栏的第一段里 */
+      const firstLeaf = (c) => {
+        if (!c) return null;
+        if (c.type !== 'container') return { block: c, arr: null };
+        for (const col of (c.columns || [])) {
+          const bs = (col && col.blocks) || [];
+          if (bs.length) return { block: bs[0], arr: bs };
+        }
+        return null;
+      };
+      const tail = prevTail(prev);
+      const head = firstLeaf(list[i + 1]);
+      if (b && b.type === 'pagebreak' && tail && tail.type === 'paragraph' &&
+          !tail._sealed && tail.runs && !endsSentence(textOfBlock(tail)) &&
+          head && head.block && head.block.type === 'paragraph' && head.block.runs &&
+          (tail.size || 0) === (head.block.size || 0) &&
+          looksContinuation(textOfBlock(head.block))) {
+        tail.runs = [{ t: joinCont(textOfBlock(tail), textOfBlock(head.block)) }];
+        if (head.arr) {
+          head.arr.splice(head.arr.indexOf(head.block), 1);      // 从下一页容器里摘掉
+          const host = list[i + 1];
+          const empty = !((host && host.columns) || []).some(c => ((c && c.blocks) || []).length);
+          if (empty) i++;
+        } else {
+          i++;
+        }
+        continue;                      // pagebreak 本身不输出
+      }
       if (prev && prev.type === 'paragraph' && b && b.type === 'paragraph' &&
           !prev._sealed && prev.runs && b.runs &&
           (prev.size || 0) === (b.size || 0)) {
         const pt = textOfBlock(prev), bt = textOfBlock(b);
         if (pt && bt && !endsSentence(pt) && looksContinuation(bt)) {
           /* 行内样式跟着原段走：续段只是同一句的后半截，样式差异可忽略 */
-          prev.runs = [{ t: core.smartJoin([pt, bt]) }];
+          prev.runs = [{ t: joinCont(pt, bt) }];
           prev.size = Math.max(prev.size || 0, b.size || 0) || prev.size;
           continue;
         }
