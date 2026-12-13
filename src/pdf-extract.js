@@ -2773,11 +2773,52 @@
        * 阈值要大于"最高的表格行"：MDPI 表格一行能有 150pt 高，
        * 取 7 倍正文高度会把一张表切成 4 张（实测）。 */
       const maxRunGap = Math.max(200, (pg.bodySize || 10) * 24);
+      /* 并排两张表共用一个横线组时，两表的行带 y 交错在一起，先按"栏间空档"
+       * 把行带切成左右两份，再各自成表 —— 否则左表参数名会和右表数值拼成一行。 */
+      const findGutterAll = (bands) => {
+        const cand = [];
+        for (const b of bands) {
+          const cs = b.cells.slice().sort((a, c) => a.x0 - c.x0);
+          for (let i = 1; i < cs.length; i++) {
+            if (cs[i].x0 - cs[i - 1].x1 >= 12) cand.push((cs[i - 1].x1 + cs[i].x0) / 2);
+          }
+        }
+        for (const gx of cand) {
+          if (bands.some(b => b.cells.some(c => c.x0 < gx && c.x1 > gx))) continue;
+          /* 真·并排两表：既有"只在左"的行带，也有"只在右"的行带（两表行距
+           * 各走各的）；普通宽表每条行带都横跨两侧，不会被切。 */
+          let leftOnly = 0, rightOnly = 0;
+          for (const b of bands) {
+            const L = b.cells.filter(c => (c.x0 + c.x1) / 2 < gx).length;
+            const R = b.cells.filter(c => (c.x0 + c.x1) / 2 >= gx).length;
+            if (!R && L >= 2) leftOnly++;
+            else if (!L && R >= 2) rightOnly++;
+          }
+          if (leftOnly >= 2 && rightOnly >= 2) return gx;
+        }
+        return null;
+      };
       const runs = [];
-      for (const b of bandsAll) {
-        const last = runs[runs.length - 1];
-        if (last && Math.abs(last[last.length - 1].y - b.y) < maxRunGap) last.push(b);
-        else runs.push([b]);
+      const pushRuns = (bands) => {
+        const rs = [];
+        for (const b of bands) {
+          const last = rs[rs.length - 1];
+          if (last && Math.abs(last[last.length - 1].y - b.y) < maxRunGap) last.push(b);
+          else rs.push([b]);
+        }
+        for (const r of rs) runs.push(r);
+      };
+      const gxAll = findGutterAll(bandsAll);
+      if (gxAll) {
+        const side = (isLeft) => bandsAll.map(b => {
+          const cells = b.cells.filter(c => isLeft
+            ? (c.x0 + c.x1) / 2 < gxAll : (c.x0 + c.x1) / 2 >= gxAll);
+          return cells.length ? { lo: b.lo, hi: b.hi, cells: cells, y: b.y } : null;
+        }).filter(Boolean);
+        pushRuns(side(true));
+        pushRuns(side(false));
+      } else {
+        pushRuns(bandsAll);
       }
       /* 由一批行带造一张表（列锚点取单元格最多的那条带，通常是表头）*/
       const mkTable = (bands) => {
@@ -2846,21 +2887,6 @@
       for (const bands of runs) {
         /* 单行带也可以是合法表格（只有一条数据行的表），不能因为"只有 1 行"丢掉 */
         if (!bands.length) continue;
-        const gx = findGutter(bands);
-        if (gx) {
-          const sideBands = (side) => bands
-            .map(b => {
-              const cells = b.cells.filter(c => side === 'L'
-                ? (c.x0 + c.x1) / 2 < gx : (c.x0 + c.x1) / 2 >= gx);
-              return cells.length ? { lo: b.lo, hi: b.hi, cells: cells, y: b.y } : null;
-            })
-            .filter(Boolean);
-          const tL = mkTable(sideBands('L'));
-          const tR = mkTable(sideBands('R'));
-          if (tL) tables.push(tL);
-          if (tR) tables.push(tR);
-          if (tL || tR) continue;
-        }
         const one = mkTable(bands);
         if (one) tables.push(one);
       }
