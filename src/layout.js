@@ -70,6 +70,18 @@
       const ref = curKey;
       const tol = Math.max(1.6, Math.min(curSize, sz) * 0.45, h * 0.35);
       const key = it.y0 + h * 0.72;
+      /* 上标/下标（作者名的番号 1、2,3，单位标记 *、†）比正文小、基线抬高，
+       * 按行高容差判会掉成独立的一行，最终在 Word 里变成一行孤零零的数字
+       * （真实故障：Nature 首页 "1,5" "8,9" 各自成段）。这里把它们并回
+       * 紧邻的上一行。 */
+      const prevX1 = cur.reduce((m, x) => Math.max(m, x.x1), -Infinity);
+      const isScript = sz <= curSize * 0.8 && Math.abs(key - ref) <= curSize * 0.62 &&
+        it.x0 >= prevX1 - curSize * 1.5 && it.x0 <= prevX1 + curSize * 2.2;
+      if (isScript) {
+        it._script = true;
+        cur.push(it);
+        continue;
+      }
       if (Math.abs(key - ref) <= tol) {
         cur.push(it);
         curSize = Math.max(curSize, sz);
@@ -427,6 +439,9 @@
 
   function splitWideGapLines(lines, contentW, minGap) {
     const gapBase = minGap || 20;
+    /* 正文正文字号的中位数：用来区分"大字号标题"和正文。 */
+    const sizes = (lines || []).map(l => l.size || 10).sort((a, b) => a - b);
+    const medSize = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 10;
 
     /* 表格保护：真正的表格行是"被宽空档分隔出 ≥3 个单元格"的行。
      *
@@ -477,6 +492,11 @@
         if (countCells(ln, Math.max(20, gapBase)) >= 3) { out.push(ln); continue; }
         const spanW = (ln.x1 || 0) - (ln.x0 || 0);
         const sizeRef = ln.size || 10;
+        /* 大字号（标题、刊头、摘要大标题）绝不按栏切开：
+         * 期刊首页的通栏大标题被从栏缝切开后，译文会被分到左右两栏，
+         * 读起来就是"IVF 与 ICSI / 临床试验"和"在无……的患者中"两截
+         * （真实故障：Nature Medicine 那篇第 1 页）。 */
+        if (sizeRef > medSize * 1.45) { out.push(ln); continue; }
         const gapMin = minGap || Math.max(20, sizeRef * 2);
         const jumpMin = Math.max(60, contentW * 0.15);
 
@@ -489,6 +509,7 @@
          *    所以"从边界开始"要允许最多一个缩进量（约 2.5 倍字号），
          *    只允许 ±8pt 会漏掉所有缩进行，导致 "Accepted: ...In recent years," 这类拼接残留。 */
         let cutAt = null;
+        const dbgCut = typeof process !== 'undefined' && process.env.CBDBG;
         if (bodyLeft != null) {
           if (items[0].x0 < bodyLeft - 24) {
             const tol = Math.max(8, sizeRef * 2.5);
@@ -515,6 +536,8 @@
         }
 
         if (cutAt == null) { out.push(ln); continue; }
+        if (dbgCut) console.warn('CUT size=' + sizeRef + ' med=' + medSize + ' bodyLeft=' + bodyLeft + ' "' +
+          items.slice(0, cutAt).map(function (i) { return i.str || i.t || ''; }).join('').slice(0, 26) + '"');
         out.push(finishLine(items.slice(0, cutAt), ln.size));
         out.push(finishLine(items.slice(cutAt), ln.size));
         cuts++;
@@ -570,11 +593,37 @@
     const mMinX0 = Math.min.apply(null, margLines.map(l => l.x0));
     if (mMinX0 > bodyLeft - 24) return null;
 
-    const rest = lines.filter(l => l.x1 > bodyLeft - 2);
+    /* 边注栏必须是"竖着连成一块"的，不能把上方通栏大标题的末行也算进来：
+     * 首页大标题最后一行很短（"clinical trial"，137pt），x1 落在正文左边界左侧，
+     * 几何上与左侧日期框一模一样 —— 于是标题末行被切到左边注栏里，
+     * 译文变成"IVF 与 ICSI / 临床试验"两截（真实故障：Nature Medicine 首页）。
+     * 判据：按 y 排序后，与主体断开超过 2.5 行高的行不算这块边注。 */
+    const byY0 = (a, b) => (a.y0 - b.y0) || (a.x0 - b.x0);
+    const mSorted = margLines.slice().sort(byY0);
+    const clusters = [];
+    let curCluster = [];
+    for (const l of mSorted) {
+      const prev = curCluster[curCluster.length - 1];
+      /* 用固定 26pt：边注框内部行距一般 18~24pt（要算成同一块），
+       * 而大标题末行与边注框之间通常空出 35pt 以上（要断开）。
+       * 不能用字号倍数——标题 26pt 的 2.5 倍 = 65pt，反而把标题拉回边注里。 */
+      if (prev && (l.y0 - prev.y1) > 26) {
+        clusters.push(curCluster);
+        curCluster = [];
+      }
+      curCluster.push(l);
+    }
+    if (curCluster.length) clusters.push(curCluster);
+    clusters.sort((a, b) => b.length - a.length);
+    const marg = clusters[0] || [];
+    if (marg.length < minMarg) return null;
+    const inMarg = new Set(marg);
+
+    const rest = lines.filter(l => !inMarg.has(l));
     if (!rest.length) return null;
 
     const byY = (a, b) => (a.y0 - b.y0) || (a.x0 - b.x0);
-    return [margLines.slice().sort(byY), rest.slice().sort(byY)];
+    return [marg.slice().sort(byY), rest.slice().sort(byY)];
   }
 
   function analyzePage(items, opts) {
@@ -593,6 +642,13 @@
       opts = Object.assign({}, opts, { yUp: false });
     }
     const rawLines = groupLines(items);
+    if (typeof process !== 'undefined' && process.env.LDBG) {
+      const big = rawLines.filter(function (l) { return (l.size || 0) > 18; });
+      console.warn('LDBG lines=' + rawLines.length + ' big=' + big.length + ' ' + big.map(function (l) {
+        return Math.round(l.x0) + '-' + Math.round(l.x1) + '@' + Math.round(l.y0) + ':' +
+          ((l.items || []).map(function (i) { return i.str || i.t || ''; }).join('')).slice(0, 22);
+      }).join(' | '));
+    }
     if (rawLines.length < 6) return [mkLineRegion(rawLines, 0)];
 
     /* ------------------------------------------------------------------
@@ -667,6 +723,26 @@
     let marginal = splitMarginalByWidth(initialLines, contentW, opts);
     if (!marginal) marginal = splitMarginalColumn(initialLines, opts);
     if (marginal && marginal[0].length && marginal[1].length) {
+      /* 期刊首页：左边一个窄框（收稿/上线日期）让"窄边注"判据成立，但右侧那一大块
+       * 自己又是「通栏大标题 + 双栏正文」。直接按边注切开会把整页当一栏，
+       * 标题被栏缝切开、正文左右栏逐行交替（真实故障：Nature Medicine 首页
+       * "IVF 与 ICSI / 临床试验"）。所以对宽侧再判一次分带，能分出真双栏就用它。 */
+      const sub = columnBands(marginal[1], contentW, opts);
+      if (sub && sub.bands && sub.bands.some(function (b) { return b.kind === 'cols'; })) {
+        const out = [mkLineRegion(marginal[0], 0, false)];
+        for (const band of sub.bands) {
+          if (band.kind === 'span') {
+            const r = mkLineRegion(band.lines.map(function (l) { return l.ref; }), out.length, true);
+            if (r && r.lines.length) out.push(r);
+          } else {
+            const rl = mkLineRegion(band.left.map(function (l) { return l.ref; }), out.length, false);
+            const rr = mkLineRegion(band.right.map(function (l) { return l.ref; }), out.length, false);
+            if (rl && rl.lines.length) out.push(rl);
+            if (rr && rr.lines.length) out.push(rr);
+          }
+        }
+        if (out.length >= 2) return out;
+      }
       return [mkLineRegion(marginal[0], 0, false), mkLineRegion(marginal[1], 0, false)];
     }
 
@@ -1238,6 +1314,9 @@
       const mid = pageColumnGutter(arr.map(e => e.ref), contentW);
       if (mid != null) gutter = [mid - 1, mid + 1];
     }
+    if (typeof process !== 'undefined' && process.env.CBDBG) {
+      console.warn('CBDBG n=' + arr.length + ' cw=' + Math.round(contentW) + ' gutter=' + JSON.stringify(gutter));
+    }
     if (!gutter) return null;
     const g0 = gutter[0], g1 = gutter[1];
 
@@ -1246,7 +1325,12 @@
      * 只有一段空档；真正的通栏行（标题/摘要）一定有 item 连续压过走廊。
      * 所以按 item 归属把它拆回左右两栏，而不是当成通栏分隔带。 */
     const gmid = (g0 + g1) / 2;
+    /* 大字号行（通栏标题）不按栏缝拆：26pt 标题的字距本来就大，
+     * 拆开后变成 "IVF versus " / "ICSI" / " in patients without" 三个标题块。 */
+    const szAll = arr.map(function (e) { return e.size || 10; }).sort(function (a, b) { return a - b; });
+    const medLineSize = szAll.length ? szAll[Math.floor(szAll.length / 2)] : 10;
     const stitches = (e) => {
+      if ((e.size || 10) > medLineSize * 1.5) return null;
       if (!(e.x < g0 - 1 && e.x1 > g1 + 1)) return null;
       const line = e.ref;
       const items = (line && line.items) || [];

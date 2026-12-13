@@ -756,13 +756,28 @@
     const out = [];
     let lastTable = null;      // 最近一个表格段（可能被 text 段隔开，仍可尝试合并）
     let i = 0;
+    /* 两列表最容易误判：双栏正文被拍平后每行正好两个"格"，图注那几行
+     * （Nature Fig.1 图注）也一样。真两列表的格子短，正文/图注的格子长。 */
+    const cellMaxLen = function (tb) {
+      let m = 0;
+      for (const row of (tb && tb.grid) || []) {
+        for (const c of row) {
+          if (!c || !c.items) continue;
+          const n = c.items.map(function (x) { return x.str || ''; }).join('').trim().length;
+          if (n > m) m = n;
+        }
+      }
+      return m;
+    };
     while (i < lines.length) {
       let found = null;
       // 优先取"从 i 开始最长且成立"的表格
       for (let j = lines.length; j >= i + 2; j--) {
         const cand = lines.slice(i, j);
         const t = layout.detectTable(cand, { minCols: 2, minRows: 2 });
-        if (t && t.quality >= 0.8 && t.colCount >= 2) { found = { t: t, lines: cand }; break; }
+        if (!(t && t.quality >= 0.8 && t.colCount >= 2)) continue;
+        if (t.colCount === 2 && cellMaxLen(t) > 40) continue;
+        found = { t: t, lines: cand }; break;
       }
       if (found) {
         const seg = {
@@ -1123,7 +1138,9 @@
       r.caption = /^(?:Fig\.?|Figure|FIGURE|Tab\.?|Table|TABLE|\u56fe|\u8868)\s*[0-9]/i.test(text);
       r.endsSentence = /[.;!?]\s*$/.test(text) && tokens.length >= 5;
       /* 散文行（图题、说明文字）：词多、数字少、也不是数字碎片 → 不能算图里的字 */
-      r.prose = !r.caption && tokens.length >= 6 && r.numR < 0.15 && r.shortR < 0.35;
+      /* 长行（>110 字符）一律按正文处理：Nature 这类正文字号 8.25pt，
+       * 与图里标签（5.5~7pt）只差一点点，靠字号区分会连正文一起吞。 */
+      r.prose = !r.caption && ((tokens.length >= 6 && r.numR < 0.15 && r.shortR < 0.35) || text.length > 110);
       r.digit = /[0-9]/.test(text);
       /* 这一行像不像"图里的字" */
       r.fig = !r.caption && !r.prose && r.size <= bodyRef * 0.86 &&
@@ -1154,7 +1171,9 @@
       return { x0: -Infinity, x1: Infinity, y0: t.y0, y1: t.y1 };
     });
     const allRows = figureRows(pgItems, bodyRef);
-    const rows = allRows.filter(function (r) { return r.fig; });
+    /* 页眉带（顶 6%）不算图里的字：Nature 的 DOI 行是 8pt 小字、数字多，
+     * 会被当成图内标签，结果整张图的上沿被拉到页眉，英文 DOI 又留在底图里。 */
+    const rows = allRows.filter(function (r) { return r.fig && (pgH - r.y1) > pgH * 0.06; });
     const capRows = allRows.filter(function (r) { return r.caption; });
     lastFigDebug = {
       items: (pgItems || []).length, bodyRef: bodyRef, rows: rows.length,
@@ -1186,7 +1205,15 @@
     }
     for (const run of runs) {
       const zone = zoneFromRun(run);
-      if (zone) zones.push(growZone(zone, new Set(run.rows)));
+      if (!zone) continue;
+      const grown = growZone(zone, new Set(run.rows));
+      /* 长完还要再量一次：图区不能长成整页。曾把整页 Table 1 光栅成一张图，
+       * 正文全变成图片、连翻译都跳过了（Nature Medicine 那篇第 2、3 页）。 */
+      if (grown.w * grown.h > pgW * pgH * 0.5) {
+        lastFigDebug.why.push('grown-page ' + Math.round(grown.w) + 'x' + Math.round(grown.h));
+        continue;
+      }
+      zones.push(grown);
     }
     lastFigDebug.runs = runs.length;
     lastFigDebug.kept = zones.length;
@@ -1224,6 +1251,18 @@
       const numR = tok ? num / tok : 0;
       if (!(numR >= 0.18 || sent / run.rows.length <= 0.15)) {
         lastFigDebug.why.push('numR=' + numR.toFixed(2) + ' sent=' + sent + '/' + run.rows.length);
+        return null;
+      }
+      /* 纯数字碎片行不能单独成图：作者名后面的单位番号（上标 1、2、3,5）字号小、
+       * 数字多，曾被判成"图里的字"，把整块作者名单光栅成图片。图里至少得有一行
+       * 像样的文字标签（Study / ART type = IVF / 框里的短语）。 */
+      if (!run.rows.some(function (r) { return /[A-Za-z\u4e00-\u9fff]{3,}/.test(r.text); })) {
+        lastFigDebug.why.push('no-label');
+        return null;
+      }
+      /* 一张图顶多占半页；超过说明判据已经跑偏（整页表格、整页正文） */
+      if (bw * bh > pgW * pgH * 0.5) {
+        lastFigDebug.why.push('page-block ' + Math.round(bw) + 'x' + Math.round(bh));
         return null;
       }
       /* 表格保护：整页表格的横线会让"数字很多"看起来像图 */
@@ -1264,6 +1303,16 @@
       let x0 = zone.x0, x1 = zone.x1, top = zone.y0down, bot = zone.y1down;
       const got = new Set(zone.items);
       const inRun = new Set(seed);
+      /* 只在种子周围"补上漏掉的标签行"，不允许滚雪球长到整页。
+       * 上限 2.8 倍面积：森林图补列头/脚注够用，整页表格会被挡住。 */
+      const seedArea = Math.max(1, (zone.w || (x1 - x0)) * (zone.h || (bot - top)));
+      /* 跨栏流程图（Nature Fig.1 这种左右两半）靠矢量框一路长过去，
+       * 2.8 倍面积的上限会在右半边中途刹住，所以给矢量生长留更大的额度，
+       * 但始终不超过半页——半页以上的"图"多半是整页大表。 */
+      const growMax = Math.min(seedArea * 6, pgW * pgH * 0.55);
+      const tooBig = function (nx0, nx1, nt, nb) {
+        return (nx1 - nx0) * (nb - nt) > growMax;
+      };
       let changed = true, guard = 0, grew = false;
       while (changed && guard++ < 20) {
         changed = false;
@@ -1274,10 +1323,17 @@
           const ov = Math.min(x1, r.x1) - Math.max(x0, r.x0);
           const wmin = Math.min(x1 - x0, r.x1 - r.x0);
           if (ov < Math.max(4, wmin * 0.35)) continue;
+          /* 正文长行绝不并进图区：图注/表注之外的长句子成行横跨整栏，
+           * 一旦被并进来就会顺着行距一路吞到页底，最终把整页正文光栅掉
+           * （真实故障：Nature Medicine 第 2、3 页整页变图片、英文没翻译）。 */
+          const rowTxt = (r.items || []).map(function (i) { return i.str || ''; }).join(' ');
+          if (rowTxt.length > 90 && (r.x1 - r.x0) > pgW * 0.6) continue;
           inRun.add(r); changed = true; grew = true;
           for (const it of r.items) got.add(it);
-          x0 = Math.min(x0, r.x0); x1 = Math.max(x1, r.x1);
-          top = Math.min(top, rt); bot = Math.max(bot, rb);
+          const nx0 = Math.min(x0, r.x0), nx1 = Math.max(x1, r.x1);
+          const nt = Math.min(top, rt), nb = Math.max(bot, rb);
+          if (tooBig(nx0, nx1, nt, nb)) { inRun.delete(r); continue; }
+          x0 = nx0; x1 = nx1; top = nt; bot = nb;
         }
       }
       /* 顺着矢量图元继续长：流程图（PRISMA）的框线是连着的，而框里的字
@@ -1292,6 +1348,7 @@
           const nx0 = Math.min(x0, p.x0), nx1 = Math.max(x1, p.x1);
           const nt = Math.min(top, p.y0), nb = Math.max(bot, p.y1);
           if (nx0 === x0 && nx1 === x1 && nt === top && nb === bot) continue;
+          if (tooBig(nx0, nx1, nt, nb)) continue;
           if (debug) (lastFigDebug.primAdd = lastFigDebug.primAdd || []).push(
             [pass, Math.round(p.x0), Math.round(p.y0), Math.round(p.x1), Math.round(p.y1)]);
           x0 = nx0; x1 = nx1; top = nt; bot = nb; more = true; grew = true;
@@ -1307,6 +1364,24 @@
         if (ct >= top) bot = Math.min(bot, ct - 2);
         else top = Math.max(top, cb + 2);
       }
+      /* 图题是图区的"权威下沿"：流程图下半截（Follow-up / Analysis 那几行）框稀字少，
+       * 生长会提前收手，图就只剩上半张、剩下的字又被当正文排进 Word（Nature Fig.1）。
+       * 只要图题在下方 200pt 内、中间没有散文行，就把下沿顶到图题上沿。 */
+      for (const c of capRows) {
+        const ct = pgH - c.y1, cb = pgH - c.y0;
+        if (Math.min(x1, c.x1) - Math.max(x0, c.x0) < 6) continue;
+        if (cb < bot || cb - bot > 200) continue;
+        const between = rows.filter(function (r) {
+          const rt = pgH - r.y1, rb = pgH - r.y0;
+          return rb > bot + 1 && rt < cb - 1;
+        });
+        if (between.some(function (r) { return r.prose; })) continue;
+        const nx1 = Math.max(x1, c.x1), nx0 = Math.min(x0, c.x0);
+        const nb = Math.min(cb - 2, pgH);
+        if ((nx1 - nx0) * (nb - top) > growMax) continue;
+        for (const r of between) { for (const it of r.items) got.add(it); inRun.add(r); }
+        x1 = nx1; x0 = nx0; bot = nb; grew = true;
+      }
       for (const it of Array.from(got)) {
         const cy = pgH - (it.y0 + it.y1) / 2;
         if (cy < top || cy > bot) got.delete(it);
@@ -1318,6 +1393,97 @@
         items: Array.from(got), itemSet: got
       });
     }
+  }
+
+  /**
+   * 流程图/示意图（矢量）→ 图片区。
+   * 只靠"零碎文字多"来判断会误伤表格，所以这里换一条纯几何证据：
+   * 页面上有一簇互相靠近的矩形框（>=3 个，流程图/示意图的典型结构），
+   * 框内的文字大多是短标签（不是成句正文），且整簇面积占页面 3%~85%。
+   * 另外要求紧邻下方有一行以 Fig./Figure 开头的图题，避免把正文盒子当图。
+   */
+  function flowchartZones(pgItems, drawOps, pgW, pgH, ruleTables) {
+    const prims = (drawOps && drawOps.prims) || [];
+    const boxes = [];
+    for (const p of prims) {
+      const b = { x0: p.x0, x1: p.x1, y0: pgH - p.y1, y1: pgH - p.y0 };
+      const w = b.x1 - b.x0, h = b.y1 - b.y0;
+      if (w < 14 || h < 10 || w > pgW * 0.92 || h > pgH * 0.85) continue;
+      boxes.push(b);
+    }
+    if (boxes.length < 3) return [];
+    /* 聚类：间距 24pt 内的框算同一张图 */
+    const clusters = [];
+    for (const b of boxes) {
+      let hit = null;
+      for (const c of clusters) {
+        if (b.x0 < c.x1 + 24 && b.x1 > c.x0 - 24 && b.y0 < c.y1 + 24 && b.y1 > c.y0 - 24) { hit = c; break; }
+      }
+      if (hit) {
+        hit.x0 = Math.min(hit.x0, b.x0); hit.x1 = Math.max(hit.x1, b.x1);
+        hit.y0 = Math.min(hit.y0, b.y0); hit.y1 = Math.max(hit.y1, b.y1); hit.n++;
+        (hit.boxes || (hit.boxes = [])).push(b);
+      } else {
+        clusters.push({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, n: 1, boxes: [b] });
+      }
+    }
+    const caps = (pgItems || []).filter(function (it) { return /^(Fig\.?|Figure)\s*\d/i.test(String(it.str || '').trim()); });
+    const out = [];
+    for (const c of clusters) {
+      if (c.n < 3) continue;
+      /* 表格网格会被当成"一簇框"：规则排列的行列（>=6 个不同行、>=3 个不同列）
+       * 一律不当作流程图，交给横线表格那条路去还原。 */
+      const ys = {}, xs = {};
+      for (const bb of (c.boxes || [])) {
+        ys[Math.round((bb.y0 + bb.y1) / 2 / 4)] = 1;
+        xs[Math.round((bb.x0 + bb.x1) / 2 / 4)] = 1;
+      }
+      if (Object.keys(ys).length >= 6 && Object.keys(xs).length >= 3) continue;
+      const w = c.x1 - c.x0, h = c.y1 - c.y0;
+      const area = w * h;
+      /* 半页以上的"框簇"多半是整页大表（单元格就是一个框），不按图处理 */
+      if (area < pgW * pgH * 0.03 || area > pgW * pgH * 0.55) continue;
+      /* 表格区不参与（横线表格已单独还原） */
+      let overlapsTable = false;
+      for (const t of (ruleTables || [])) {
+        if (c.y1 > t.y0 - 6 && c.y0 < t.y1 + 6) { overlapsTable = true; break; }
+      }
+      if (overlapsTable) continue;
+      const inside = (pgItems || []).filter(function (it) {
+        const cx = (it.x0 + it.x1) / 2, cy = pgH - (it.y0 + it.y1) / 2;
+        return cx > c.x0 - 4 && cx < c.x1 + 4 && cy > c.y0 - 4 && cy < c.y1 + 4;
+      });
+      if (inside.length < 3) continue;
+      const short = inside.filter(function (it) {
+        const t = String(it.str || '').trim();
+        return t.length <= 70 && t.split(/\s+/).length <= 12;
+      }).length;
+      if (short / inside.length < 0.8) continue;
+      /* 图题必须在这簇下方 0~90pt（图题在图上方的极少见，允许 0~20pt 上方） */
+      let cap = null;
+      for (const cp of caps) {
+        const cy = pgH - (cp.y0 + cp.y1) / 2;
+        if (cp.x1 < c.x0 || cp.x0 > c.x1) continue;
+        if (cy >= c.y1 - 4 && cy <= c.y1 + 90) { cap = cp; break; }
+        if (cy <= c.y0 + 4 && cy >= c.y0 - 20) { cap = cp; break; }
+      }
+      if (!cap) continue;
+      const cyCap = pgH - (cap.y0 + cap.y1) / 2;
+      const boxTop = c.y0 - 6;
+      const boxBot = (cyCap > (c.y0 + c.y1) / 2) ? Math.min(c.y1 + 6, cyCap - 6) : c.y1 + 6;
+      if (boxBot - boxTop < 40) continue;
+      const zx0 = Math.max(0, c.x0 - 6), zx1 = Math.min(pgW, c.x1 + 6);
+      const zy0 = Math.max(0, boxTop), zy1 = Math.min(pgH, boxBot);
+      out.push({
+        x0: zx0, x1: zx1,
+        y0down: zy0, y1down: zy1,
+        y0: pgH - zy1, y1: pgH - zy0,
+        w: Math.round((zx1 - zx0) * 10) / 10,
+        h: Math.round((zy1 - zy0) * 10) / 10,
+        kind: 'vector', itemSet: null
+      });
+    }
+    return out;
   }
 
   /** 位图 → 可插入的图片区（不剔除任何文字） */
@@ -1487,6 +1653,17 @@
             } catch (e) { rtDown = []; }
             zones = detectFigureZones(pgItems, drawOps, viewport.width, viewport.height, bodyRef, rtDown, !!opts.debugFigures);
             figDbg = detectFigureZones.last;
+            /* 流程图/示意图：文字是短标签、外面一圈矩形框，光靠"零碎文字"判据
+             * 会被表格挡掉，所以单开一条纯几何判据（矩形簇 + 图题）。 */
+            try {
+              /* 一页上已经有横线表格时不再判流程图：表格网格和流程图在几何上
+               * 太像（都是"一簇矩形"），表格页整页被光栅化过一次，代价太大。 */
+              /* 默认关闭：流程图聚簇目前只能覆盖左侧半个宽度（Nature Fig.1 这类
+               * 跨栏流程图会被裁掉一半），半张图比没有图更误导。等簇合并做完再打开。 */
+              const flow = (!opts.detectFlowFigures || rtDown.length) ? []
+                : flowchartZones(pgItems, drawOps, viewport.width, viewport.height, rtDown);
+              if (flow.length) zones = zones.concat(flow);
+            } catch (e) {}
             /* 位图不需要判据：它本来就是图。小 logo 由 bitmapZones 内部过滤。 */
             zones = zones.concat(bitmapZones(drawOps, viewport.width, viewport.height));
             const vec = zones.filter(function (z) { return z.kind === 'vector'; });
@@ -1614,7 +1791,82 @@
         pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
         return;
       }
-      let regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false });
+      /* 通栏大标题（字号 > 正文 1.55 倍）先摘出来单独成块，不参与分栏判断。
+       * 期刊首页的大标题横跨整版，任何按 x 的分栏判据都会把它切开：
+       * 24~26pt 的字距本身就比 10pt 正文的词距宽，分栏/拆行逻辑会把一句话切成
+       * "IVF versus " / "ICSI" / " in patients without" 几块，再分到左右两栏。
+       * 摘出来之后：标题是一整行 heading，正文照常分栏。 */
+      const dispBlocks = [];
+      (function pullDisplayText() {
+        const big = pg.items.filter(function (it) { return (it.size || 0) > bodySize * 1.55 && it.str && it.str.trim(); });
+        if (!big.length) return;
+        const rows = [];
+        for (const it of big.slice().sort(function (a, b) { return (b.y0 - a.y0) || (a.x0 - b.x0); })) {
+          const sz = it.size || 10;
+          let row = null;
+          for (const r of rows) {
+            if (Math.abs(r.size - sz) < 2 && Math.abs(r.y0 - it.y0) < sz * 0.6) { row = r; break; }
+          }
+          if (!row) { row = { y0: it.y0, size: sz, items: [] }; rows.push(row); }
+          row.items.push(it);
+        }
+        rows.sort(function (a, b) { return b.y0 - a.y0; });
+        const drop = new Set();
+        const dispLines = [];
+        for (const r of rows) {
+          r.items.sort(function (a, b) { return a.x0 - b.x0; });
+          /* pdf.js 常把每个单词拆成独立 item，item.str 里不带空格，
+           * 直接 join 会得到 "IVFversusICSIinpatientswithout"。按字距补空格。 */
+          let txt = '', prevX1 = null;
+          for (const i of r.items) {
+            /* 大字号行里单词间距只有 1~2pt，按"任何可见空隙就补空格"处理；
+             * 连续中文之间不补空格（中文正文本来就不分词空格）。 */
+            const prevCh = txt.slice(-1);
+            const nextCh = (i.str || '').slice(0, 1);
+            const cjk = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+            if (prevX1 != null && (i.x0 - prevX1) > 1.0 && !(cjk.test(prevCh) && cjk.test(nextCh))) txt += ' ';
+            txt += i.str;
+            prevX1 = i.x1;
+          }
+          txt = txt.replace(/\s+/g, ' ').trim();
+          if (txt.replace(/\s/g, '').length < 2) continue;
+          dispLines.push({ y0: r.y0, size: r.size, txt: txt, items: r.items });
+        }
+        /* 多行大标题必须合成一段再送翻译：Nature Medicine 的 26pt 标题折成三行，
+         * 逐行翻会得到"IVF 与 ICSI 在不伴 的 患者中的比较"，语义全断
+         * （真实故障，用户圈出来的第一条）。折行判据：同一字号、行距紧、
+         * 上一行结尾是虚词/没有句末标点、下一行以小写或续写词开头。 */
+        const FUNC_TAIL = /(?:^|\s)(of|the|and|in|on|for|with|without|to|a|an|by|at|from|as|或|与|和|的)$/i;
+        const merged = [];
+        for (const L of dispLines) {
+          const p = merged[merged.length - 1];
+          const gap = p ? (p.y0 - L.y0) : 0;
+          const canJoin = !!p && Math.abs(p.size - L.size) < 1.5 && gap > 0 && gap < L.size * 1.55 &&
+            !/[.:;!?。；]$/.test(p.txt) && (FUNC_TAIL.test(p.txt) || /^[a-z(]/.test(L.txt)) &&
+            (p.txt + ' ' + L.txt).length <= 200;
+          if (canJoin) {
+            p.txt = (p.txt + ' ' + L.txt).replace(/\s+/g, ' ').trim();
+            p.items = p.items.concat(L.items);
+            p.y0 = L.y0;
+          } else {
+            merged.push({ y0: L.y0, size: L.size, txt: L.txt, items: L.items.slice() });
+          }
+        }
+        for (const r of merged) {
+          r.items.forEach(function (i) { drop.add(i); });
+          dispBlocks.push({
+            id: core.uid('b'), type: 'heading', size: Math.round(r.size * 10) / 10,
+            runs: [{ t: r.txt, b: false, i: false }]
+          });
+        }
+        if (drop.size) pg.items = pg.items.filter(function (it) { return !drop.has(it); });
+      })();
+      /* 拆"跨栏拼接行"的空档阈值：期刊双栏中缝通常只有 10~15pt，默认 20pt 拆不开，
+       * 于是左右两栏同一基线上的行被并成一条 522pt 宽的行，整页退化成单栏、
+       * 标题被栏缝切碎（真实故障：Nature Medicine 首页）。10pt 仍在正常词距
+       * （常 2~6pt）之上，不会把一句话拆散。 */
+      let regions = layout.analyzePage(pg.items, { yUp: pg.yUp !== false, wideGap: 10 });
+      if (dispBlocks.length) blocks.push.apply(blocks, dispBlocks);
       /* 版式自适应兜底：真两栏是"左右分开"的，横向不会互相压住。若识别出的区域
        * 横向大量重叠，说明这页被按缩进竖着切碎了（BMC 首页摘要框、各种不齐的
        * 左缩进都会触发），再按分栏排就会让文字互相穿插 —— 这时退回单栏阅读顺序。 */
@@ -1762,7 +2014,7 @@
       if (ruleTables && ruleTables.length) {
         const inTable = (it) => ruleTables.some(t => it.y0 >= t.top - 1 && it.y0 <= t.bot + 1);
         const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
-        const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false }) : [];
+      const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false, wideGap: 10 }) : [];
         const parts = [];
         for (const r of regs) {
           const bs = flatBlocksOf([r], bodySize);
@@ -1938,6 +2190,10 @@
         regionIdx++;
         const regionBlocks = [];
         const myZones = claimedZones.filter(function (z) { return zoneOwner.get(z) === regionIdx; });
+        /* 这一栏里挂了"通栏图"（宽过半页）：这张图不可能放进栏里，缩窄它等于把图
+         * 压成邮票。整栏改按通栏处理，图按原尺寸出，栏内的字平铺（宁可丢双栏，
+         * 也不把整幅图缩成一小块）。 */
+        if (myZones.some(function (z) { return (z.x1 - z.x0) > pg.width * 0.6; })) region.spanning = true;
         let zoneLines = region.lines;
         if (claimedZones.length) {
           const mine = new Set(claimedZones);
@@ -2011,6 +2267,12 @@
             for (const ln of (para.lines || [])) if (typeof ln.y0 === 'number' && ln.y0 < pTop) pTop = ln.y0;
             if (isFinite(pTop)) takeZonesBefore(pTop);
             const b = paragraphToIR(para, bodySize, region);
+            if (typeof process !== 'undefined' && process.env.RDBG && b) {
+              let px0 = Infinity, px1 = -Infinity;
+              for (const ln of (para.lines || [])) { if (typeof ln.x0 === 'number') px0 = Math.min(px0, ln.x0); if (typeof ln.x1 === 'number') px1 = Math.max(px1, ln.x1); }
+              console.warn('PDBG p' + pg.number + ' x[' + Math.round(px0) + ',' + Math.round(px1) + '] w=' + Math.round(px1 - px0) +
+                ' "' + ((b.runs || []).map(function (r) { return r.t || ''; }).join('')).replace(/\s+/g, ' ').slice(0, 24) + '"');
+            }
             if (b) regionBlocks.push(b);
           }
         }
@@ -2020,8 +2282,24 @@
          * 窄侧栏/宽正文栏误判成通栏而拍平。spanning 由 layout 明确标记，
          * 所以这里不再用 min/max 包围盒兜底。 */
         const span = columnSpan(region);
+        if (typeof process !== 'undefined' && process.env.RDBG) {
+          const t0 = (regionBlocks[0] && ((regionBlocks[0].runs || []).map(function (r) { return r.t || ''; }).join('') || '')) || '';
+          console.warn('RDBG p' + pg.number + ' span=' + Math.round(span.width) + '/' + Math.round(pg.width) +
+            ' x0=' + Math.round(span.x0) + ' sp=' + (region.spanning ? 1 : 0) + ' n=' + regionBlocks.length +
+            ' "' + t0.replace(/\s+/g, ' ').slice(0, 28) + '"');
+        }
         /* 图比一栏宽（森林图、PRISMA 流程图）时也不能塞进栏里：整幅图会溢出 */
         const widePic = myZones.some(function (z) { return (z.x1 - z.x0) > pg.width * 0.6; });
+        /* 大字号标题（刊名下方的通栏大标题）永远自己成段，不进栏容器：
+         * 进了容器就会按 x 被分到左右栏，出现"IVF 与 ICSI / 临床试验"这种断标题。 */
+        const bigTitle = regionBlocks.length > 0 && regionBlocks.every(function (b) {
+          return b && (b.type === 'heading' || b.type === 'paragraph') && (b.size || 0) > bodySize * 1.5;
+        });
+        if (bigTitle) {
+          flushBand();
+          blocks.push(...regionBlocks);
+          return;
+        }
         const isWide = region.spanning || span.width > pg.width * 0.82 || widePic;
         if (isWide) {
           flushBand();
@@ -2301,7 +2579,20 @@
         }
       }
     }
-    return out;
+    /* 表格横线常常是"一格一段"画出来的（Nature Table 1：x40-162 / 162-228 /
+     * 228-294 三段拼成一行）。不先并回整行，tablesFromRules 会按 (x0,x1) 把
+     * 每段归成一组、各组都凑不满 4 条横线，整张表就丢了。 */
+    out.sort((a, b) => (a.y - b.y) || (a.x0 - b.x0));
+    const merged = [];
+    for (const s of out) {
+      const last = merged[merged.length - 1];
+      if (last && Math.abs(last.y - s.y) <= 0.8 && s.x0 - last.x1 <= 5) {
+        last.x1 = Math.max(last.x1, s.x1);
+        continue;
+      }
+      merged.push({ y: s.y, x0: s.x0, x1: s.x1 });
+    }
+    return merged;
   }
 
   /** 单元格文字：行内按 x 拼、行间按阅读方向拼（yUp 时 y 大的在上）*/
@@ -2335,7 +2626,10 @@
     }
     const tables = [];
     for (const g of groups) {
-      if (g.x1 - g.x0 < pg.width * 0.45) continue;
+      /* 并排两栏表（Nature 的 Table 1 + Table 1 continued 各占半页）宽度只有
+       * 页宽的 0.42，按 0.45 卡会把两张真表都丢掉，退化成两栏正文。
+       * 0.25 仍然挡得住页眉分隔线（那种"表"只有 1~2 条横线）。 */
+      if (g.x1 - g.x0 < pg.width * 0.25) continue;
       /* 至少要 4 条横线（=3 个行带起步），三线表才有意义；
        * 只要求 5 条会把小的 3 行表直接丢掉。 */
       if (g.ys.length < 4) continue;
@@ -2454,6 +2748,17 @@
 
   function tableToIR(t, bodySize) {
     if (!t || !t.grid || !t.grid.length) return null;
+    /* 只有一列的"表格"不是表（首页 Received/Accepted/Published 那个日期框
+     * 被 recognize 成 1×11 的表，Word 里是一堆空格子）。退回段落，
+     * 文字一个都不丢。 */
+    const colCount = t.grid.reduce((m, r) => Math.max(m, (r || []).length), 0);
+    if (colCount < 2) {
+      const items = [];
+      for (const row of t.grid) for (const cell of (row || [])) if (cell && cell.items) items.push.apply(items, cell.items);
+      if (!items.length) return null;
+      const text = core.smartJoin(items.map(i => i.str));
+      return paragraphToIR({ lines: [{ items: items }], text: text }, bodySize, null);
+    }
     const rows = t.grid.map(row => row.map(cell => {
       if (!cell) return { text: '', runs: [], colspan: 1, rowspan: 1 };
       const items = cell.items.slice().sort((a, b) => (a.y0 - b.y0) || (a.x0 - b.x0));
@@ -2486,8 +2791,7 @@
       }
     }
     const walls = (t.walls || []).filter(function (w) { return w > gx0 + 2 && w < gx1 - 2; }).sort(function (a, b) { return a - b; });
-    const colCount = (rows[0] || []).length;
-    if (gx1 > gx0 && walls.length + 1 === colCount) {
+    if (gx1 > gx0 && walls.length + 1 === (rows[0] || []).length) {
       const edges = [gx0].concat(walls, [gx1]);
       colWidths = [];
       for (let k = 1; k < edges.length; k++) colWidths.push(Math.round((edges[k] - edges[k - 1]) * 10) / 10);

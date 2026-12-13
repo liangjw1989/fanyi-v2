@@ -132,17 +132,35 @@
     if (eng === 'deepseek') body.system = opts.system;
 
     let res;
+    /* 请求必须带超时：云函数偶发挂住时，没有超时的 fetch 会一直 pending，
+     * 整篇翻译就此卡死（真实故障：939 段的稿子停在 58 段、界面无任何反馈
+     * 十几分钟）。超时按"可重试"处理，不当致命错误。 */
+    const timeoutMs = opts.timeoutMs == null ? 60000 : opts.timeoutMs;
+    let timer = null;
+    let ctrl = null;
+    if (typeof AbortController !== 'undefined' && timeoutMs > 0) {
+      ctrl = new AbortController();
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+    }
     try {
       res = await f(opts.apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        signal: ctrl ? ctrl.signal : undefined
       });
     } catch (netErr) {
+      if (netErr && (netErr.name === 'AbortError' || netErr.code === 'ABORT_ERR')) {
+        const te = new Error('翻译请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）');
+        te.timeout = true;
+        throw te;
+      }
       const e = new Error('无法连接翻译服务：' + (netErr && netErr.message || netErr));
       e.fatal = true;                       // 网络断了/地址错 → 换引擎也没用，但要停下来
       e.network = true;
       throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     /* 先把正文读成文本，再解析：500 时 body 里往往带着真实原因
@@ -271,32 +289,53 @@
       .replace(/\u27e7\s*\d+\s*\u27e7/g, '');
   }
 
+  /** 模型"我没看到原文"的客套回复：不能当译文用（真实故障）。 */
+  function isChatterReply(text) {
+    const t = String(text || '').trim();
+    if (!t) return false;
+    /* 任何"客套/拒答"开头的短回复都不当译文：实测模型对只有一两个字的
+     * 表格单元会回"抱歉，您只发送了"平"，没有提供需要翻译的原文……"，
+     * 这种句子一旦写进 Word，整张表就毁了。 */
+    if (/^(抱歉|很抱歉|对不起|不好意思|我无法|无法翻译|请提供|请您提供)/.test(t) && t.length <= 300) return true;
+    return /(没有|未)(提供|收到|看到).{0,12}(原文|文本|内容)|请(提供|把|发送).{0,8}(原文|文本|内容)/.test(t) && t.length <= 300;
+  }
+
   /** 逐片段兜底翻译（批量标记被破坏时使用） */
   async function translateOneByOne(units, opts, onProgress) {
-    const out = [];
-    let fatalCount = 0;
-    for (let i = 0; i < units.length; i++) {
-      let text = null;
-      try {
-        text = await callOnce(Object.assign({}, opts, {
-          text: units[i].payload != null ? units[i].payload : units[i].text,
-          engine: opts.fallbackEngine || 'tencent'
-        }));
-        fatalCount = 0;
-      } catch (e) {
-        text = null;
-        /* 致命错误（额度用完/鉴权失败）不要一段一段地重试几百次 ——
-         * 那样只是把"静默输出原文"拖得更久。连续 3 段都致命就向上抛，
-         * 由 translateIR 换引擎或明确报错。 */
-        if (e && e.fatal) {
-          fatalCount++;
-          if (fatalCount >= 3 || units.length === 1) throw e;
+    const out = new Array(units.length).fill(null);
+    /* 串行逐段翻译太慢：939 段 × 2.6 秒 ≈ 40 分钟。云函数本身能并发，
+     * 这里用小并发把墙钟时间压到 1/3~1/4，同时保留"连续致命才放弃"的语义。 */
+    const limit = Math.max(1, Math.min(6, opts.concurrency || 3));
+    let next = 0, done = 0, fatalCount = 0, stopped = false;
+    const runOne = async function () {
+      while (!stopped) {
+        const i = next++;
+        if (i >= units.length) return;
+        let text = null;
+        try {
+          text = await callOnce(Object.assign({}, opts, {
+            text: units[i].payload != null ? units[i].payload : units[i].text,
+            engine: opts.fallbackEngine || 'tencent'
+          }));
+          fatalCount = 0;
+        } catch (e) {
+          text = null;
+          /* 致命错误（额度用完/鉴权失败）不要一段一段地重试几百次 ——
+           * 那样只是把"静默输出原文"拖得更久。连续 3 段都致命就向上抛，
+           * 由 translateIR 换引擎或明确报错。 */
+          if (e && e.fatal) {
+            fatalCount++;
+            if (fatalCount >= 3 || units.length === 1) { stopped = true; throw e; }
+          }
         }
+        out[i] = text == null ? null : stripSegMarkers(text);
+        if (onProgress) onProgress(++done, units.length);
+        await sleep(opts.delay == null ? 120 : opts.delay);   // 真正的 QPS 限流在云函数里做
       }
-      out.push(text == null ? null : stripSegMarkers(text));
-      if (onProgress) onProgress(i + 1, units.length);
-      await sleep(opts.delay == null ? 120 : opts.delay);   // 真正的 QPS 限流在云函数里做
-    }
+    };
+    const workers = [];
+    for (let k = 0; k < Math.min(limit, units.length); k++) workers.push(runOne());
+    await Promise.all(workers);
     return out;
   }
 
@@ -358,6 +397,10 @@
       u.original = u.text;
       /* 参考文献整段保留原文 */
       if (u.skipRefs) continue;
+      /* 空片段一律不送翻译：模型收到"没有原文"会回一句
+       * "抱歉，我已经收到了您的翻译请求，但没有提供需要翻译的原文……"，
+       * 这句话会被当成译文写进 Word（真实故障，出现在空白表格单元里）。 */
+      if (!String(u.text == null ? '' : u.text).trim()) continue;
 
       const cached = tmLookup(u, opts);
       if (cached != null) {
@@ -496,7 +539,8 @@
         /* 逐段单独翻译：请求里只有一个片段，标记由程序自己包，物理上不可能丢 */
         payloads = await translateOneByOne(refs, {
           apiUrl: opts.apiUrl, target: opts.target, system: system,
-          engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine
+          engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine,
+          concurrency: opts.concurrency
         }, null);
         stat.calls += refs.length;
         stat.perSegmentFallback += refs.length;
@@ -511,7 +555,11 @@
         let lost = [];
 
         if (raw != null && raw !== '') {
-          if (u.items && u.items.length) {
+          if (isChatterReply(raw)) {
+            /* 模型回了"抱歉，没有提供原文"这类客套话：当作没翻，保留原文，
+             * 绝不把这句话写进正文。 */
+            text = null;
+          } else if (u.items && u.items.length) {
             const r0 = glossary.restore(raw, u.items);
             text = r0.text;
             lost = r0.missing || [];
@@ -528,7 +576,8 @@
           try {
             const again = await translateOneByOne([u], {
               apiUrl: opts.apiUrl, target: opts.target, system: system,
-              engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine
+              engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine,
+              concurrency: opts.concurrency
             }, null);
             stat.calls++;
             if (again[0] != null && again[0] !== '') {
