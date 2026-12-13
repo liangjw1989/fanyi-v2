@@ -2398,6 +2398,10 @@
     ir.fontSizes = [...new Set(pages.flatMap(p => p.items.map(i => Math.round(i.size * 2) / 2)))].sort((a, b) => b - a);
     // 标题层级判定（与 Word 路径共用同一套规则）
     core.applyHeadingLevels(ir, {});
+    /* Nature 的作者块被 PDF 拆成"几行姓名 + 一堆上标数字各自成段"，
+     * 直接输出会变成 5 段姓名和 7 段"8,9""3,5"。这里把上标段与作者行
+     * 粘回同一段（只粘紧邻的、明显是作者的段，不碰正文）。 */
+    ir.blocks = mergeAuthorLines(ir.blocks);
     delete ir.messages;
     return ir;
   }
@@ -2405,6 +2409,53 @@
   function regionIndex(regions, region) {
     const i = regions.indexOf(region);
     return i < 0 ? 0 : i;
+  }
+
+  /** "8,9" / "1,5" 这种只由数字和逗号组成的段（作者上标） */
+  function isSuperscriptRun(t) {
+    const s = String(t || '').trim();
+    return s.length > 0 && s.length <= 10 && /^[\d,，\s\u2013-]+$/.test(s);
+  }
+
+  /** 像"作者行"的段落：无中文、短、至少两个首字母大写的名字、带逗号或 & */
+  function looksLikeAuthorLine(t) {
+    const s = String(t || '').trim();
+    if (!s || s.length > 140) return false;
+    if (/[\u4e00-\u9fa5]/.test(s)) return false;
+    if (/[.;:]["')]?$/.test(s)) return false;      // 句末标点 → 正文
+    const names = s.match(/\b[A-Z\u00c0-\u00de][a-z\u00e5\u00e6\u00f8\u00e9\u00fc\u00f6\u00e4'\u2010-]+/g) || [];
+    if (names.length < 2) return false;
+    return /[,&\u00b7]/.test(s);
+  }
+
+  function mergeAuthorLines(blocks) {
+    const out = [];
+    for (const b of blocks || []) {
+      if (b && b.type === 'pagebreak') { out.push(b); continue; }
+      if (!b || b.type !== 'paragraph') { out.push(b); continue; }
+      const t = (b.runs || []).map(r => r.t || '').join('');
+      /* 往上最多找 8 个块，定位"这段所属的作者块"。Nature 的作者上标
+       * 在阅读顺序里可能排在 "Check for updates" 之后，紧邻判断接不住。 */
+      let host = null;
+      for (let k = out.length - 1; k >= 0 && out.length - k <= 9; k--) {
+        if (out[k].type !== 'paragraph') break;
+        const tx = (out[k].runs || []).map(r => r.t || '').join('');
+        if (looksLikeAuthorLine(tx)) { host = out[k]; break; }
+      }
+      const hostText = host ? (host.runs || []).map(r => r.t || '').join('') : '';
+      const isSup = isSuperscriptRun(t);
+      const glue = host && (isSup || (looksLikeAuthorLine(t) && /[,&\u00b7]$/.test(hostText.trim())));
+      if (glue) {
+        const runs = (b.runs || []).slice();
+        if (runs.length && hostText && !/\s$/.test(hostText) && !/^\s/.test(runs[0].t || '')) {
+          runs.unshift(Object.assign({}, runs[0], { t: ' ' }));   // 补空格，别粘成 "Gabrielsen,Kilian"
+        }
+        host.runs = (host.runs || []).concat(runs);
+        continue;
+      }
+      out.push(b);
+    }
+    return out;
   }
 
   function estimateMargins(pages) {
