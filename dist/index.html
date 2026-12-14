@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.32
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.33
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -387,6 +387,10 @@
         <input type="checkbox" id="optUseTM" checked>
         启用翻译记忆（同一内容只翻一次，改稿重译只翻改动段落）
       </label>
+      <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.6rem;">
+        <input type="checkbox" id="optBilingual">
+        上下对照模式：每段先原文（灰色斜体）、再译文（Word 输出，适合逐段核对）
+      </label>
 
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.5rem;">
         <button class="btn btn-outline btn-sm" id="loadAcademicTerms">📚 载入学术常用术语（推荐）</button>
@@ -570,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.32';
+  const VERSION = '2.9.33';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -6512,7 +6516,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.32 | sha256:8c08e71e897d206f | 2026-12-14 -->
+<!-- build: v2.9.33 | sha256:e2ed62a7469d2c45 | 2026-12-14 -->
 </body></html>`;
   }
 
@@ -6797,6 +6801,11 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
             return Object.assign({}, r, { size: Math.min(r.size || cellSize, 9) });
           })
         });
+        if (opts.bilingual && cb.o && String(cb.o).trim() && String(cb.o).trim() !== String(cb.text || '').trim()) {
+          children.push(paraOf({
+            type: 'paragraph', runs: [{ t: String(cb.o), i: true, color: '6B7280', size: cellSize }], align: cb.align
+          }, cellSize, true));
+        }
         children.push(paraOf(cc, cellSize, true));
       }
       if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '' })] }));
@@ -7167,6 +7176,15 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         }));
         cur().push(new Paragraph({ children: [new TextRun({ text: '' })], spacing: { after: 0 } }));
         return;
+      }
+      /* 上下对照模式：原文一段在上、译文一段在下（每条 blocks 配一对）。
+       * 原文用灰色斜体、紧跟译文段之后，读者核对时能一眼分清哪段是哪段。 */
+      if (opts.bilingual && b.o && String(b.o).trim() && String(b.o).trim() !== String(b.text || '').trim()) {
+        cur().push(paraOf({
+          type: 'paragraph',
+          runs: [{ t: String(b.o), i: true, color: '6B7280', size: b.size }],
+          align: b.align
+        }, bodySize));
       }
       cur().push(paraOf(b, bodySize));
     };
@@ -9422,6 +9440,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     const beforeTranslated = stat.translated;
     const pendingAtStart = units.filter(u => !finishedUnits.has(u)).length;
     let lastErr = null;          /* 这一轮里最有说服力的失败原因（用于报错文案） */
+    /* 跨批上下文：批与批之间模型看不到上一批，指代（"该研究""这些患者"）
+     * 和缩写在跨段时经常断掉。带上上一批最后一段原文与译文作为"仅供参照的
+     * 上文"（要求模型不要翻译它），能让段落之间的衔接稳定得多。 */
+    let prevContext = '';
     for (const batch of batches) {
       /* 换引擎重跑时，已经翻好的批直接跳过，不重复烧额度 */
       if (batch.items.every(x => finishedUnits.has(x.ref))) continue;
@@ -9439,9 +9461,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
       while (reliable && attempt <= retries && !payloads) {
         try {
+          const sys = prevContext
+            ? system + '\n\n【上文参照】以下是紧邻本批之前的内容，仅用于保持术语、指代和语气一致，不要翻译：\n' + prevContext
+            : system;
           const raw = await callOnce({
             apiUrl: opts.apiUrl, text: batch.text, target: opts.target,
-            engine: engine, system: system, fetchImpl: opts.fetchImpl
+            engine: engine, system: sys, fetchImpl: opts.fetchImpl
           });
           stat.calls++;
           /* 标记少了 → 这一批不可信。注意：实测丢失是随机的（同一批重发多数能好），
@@ -9495,6 +9520,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         stat.calls += refs.length;
         stat.perSegmentFallback += refs.length;
       }
+
+      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */
+      try {
+        const li = batch.items[batch.items.length - 1];
+        const lt = payloads && payloads[payloads.length - 1];
+        if (li && li.ref && lt != null) {
+          prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
+            '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+        }
+      } catch (e) { /* 上下文只是锦上添花，失败不影响翻译 */ }
 
       /* 逐段处理：发现占位符被引擎吞掉时，单独重译这一段。
        * 实测这类丢失是随机的（同一段重发往往就能保住），所以重试非常有效。 */
@@ -9685,7 +9720,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.32';
+  const VERSION = '2.9.33';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
@@ -10126,7 +10161,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
   /** 读取选项（符号保护、翻译记忆） */
   function loadOptions() {
-    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true };
+    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true, bilingual: false };
     try {
       const raw = localStorage.getItem(LS_OPTS);
       if (raw) o = Object.assign(o, JSON.parse(raw));
@@ -10161,6 +10196,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   function initTools() {
     const o = loadOptions();
     $('optProtectSymbols').checked = !!o.protectSymbols;
+    if ($('optBilingual')) $('optBilingual').checked = !!o.bilingual;
     $('optUseTM').checked = !!o.useTM;
     $('termsText').value = loadTermsText();
     $('appVersion').textContent = VERSION;
@@ -10235,6 +10271,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     });
     $('optUseTM').addEventListener('change', e => {
       const cur = loadOptions(); cur.useTM = e.target.checked; saveOptions(cur);
+    });
+    $('optBilingual').addEventListener('change', e => {
+      const cur = loadOptions(); cur.bilingual = e.target.checked; saveOptions(cur);
     });
     $('termsText').addEventListener('input', () => saveTermsText($('termsText').value));
 
@@ -10497,6 +10536,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     })(ir.blocks);
     if (!blockCount) throw new Error('没有解析到任何内容（可能是扫描件，请改用图片模式）');
     const settings = loadOptions();
+    f.bilingual = !!settings.bilingual;
     const apiUrl = getApiUrl();
     if (!apiUrl) {
       $('toolsPanel').style.display = 'block';
@@ -10660,7 +10700,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     }
 
     const outBase = baseName(f.name) + '-灵译-' + (f.targetLang === 'zh-CN' ? '中文' : f.targetLang.toUpperCase());
-    const opts = { title: outBase, bodySize: ir.bodySize, fileName: outBase };
+    const opts = { title: outBase, bodySize: ir.bodySize, fileName: outBase, bilingual: !!(f && f.bilingual) };
     let blob, outName, html = null;
 
     if (f.outFmt === 'docx') {

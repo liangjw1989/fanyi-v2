@@ -381,6 +381,10 @@
         <input type="checkbox" id="optUseTM" checked>
         启用翻译记忆（同一内容只翻一次，改稿重译只翻改动段落）
       </label>
+      <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-bottom:0.6rem;">
+        <input type="checkbox" id="optBilingual">
+        上下对照模式：每段先原文（灰色斜体）、再译文（Word 输出，适合逐段核对）
+      </label>
 
       <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.5rem;">
         <button class="btn btn-outline btn-sm" id="loadAcademicTerms">📚 载入学术常用术语（推荐）</button>
@@ -548,7 +552,7 @@
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.32';
+  const VERSION = '2.9.33';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
@@ -989,7 +993,7 @@
 
   /** 读取选项（符号保护、翻译记忆） */
   function loadOptions() {
-    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true };
+    let o = { protectSymbols: true, useTM: true, academicTerms: false, skipRefs: true, bilingual: false };
     try {
       const raw = localStorage.getItem(LS_OPTS);
       if (raw) o = Object.assign(o, JSON.parse(raw));
@@ -1024,6 +1028,7 @@
   function initTools() {
     const o = loadOptions();
     $('optProtectSymbols').checked = !!o.protectSymbols;
+    if ($('optBilingual')) $('optBilingual').checked = !!o.bilingual;
     $('optUseTM').checked = !!o.useTM;
     $('termsText').value = loadTermsText();
     $('appVersion').textContent = VERSION;
@@ -1098,6 +1103,9 @@
     });
     $('optUseTM').addEventListener('change', e => {
       const cur = loadOptions(); cur.useTM = e.target.checked; saveOptions(cur);
+    });
+    $('optBilingual').addEventListener('change', e => {
+      const cur = loadOptions(); cur.bilingual = e.target.checked; saveOptions(cur);
     });
     $('termsText').addEventListener('input', () => saveTermsText($('termsText').value));
 
@@ -1360,6 +1368,7 @@
     })(ir.blocks);
     if (!blockCount) throw new Error('没有解析到任何内容（可能是扫描件，请改用图片模式）');
     const settings = loadOptions();
+    f.bilingual = !!settings.bilingual;
     const apiUrl = getApiUrl();
     if (!apiUrl) {
       $('toolsPanel').style.display = 'block';
@@ -1523,7 +1532,7 @@
     }
 
     const outBase = baseName(f.name) + '-灵译-' + (f.targetLang === 'zh-CN' ? '中文' : f.targetLang.toUpperCase());
-    const opts = { title: outBase, bodySize: ir.bodySize, fileName: outBase };
+    const opts = { title: outBase, bodySize: ir.bodySize, fileName: outBase, bilingual: !!(f && f.bilingual) };
     let blob, outName, html = null;
 
     if (f.outFmt === 'docx') {

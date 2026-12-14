@@ -115,6 +115,11 @@
             return Object.assign({}, r, { size: Math.min(r.size || cellSize, 9) });
           })
         });
+        if (opts.bilingual && cb.o && String(cb.o).trim() && String(cb.o).trim() !== String(cb.text || '').trim()) {
+          children.push(paraOf({
+            type: 'paragraph', runs: [{ t: String(cb.o), i: true, color: '6B7280', size: cellSize }], align: cb.align
+          }, cellSize, true));
+        }
         children.push(paraOf(cc, cellSize, true));
       }
       if (!children.length) children.push(new Paragraph({ children: [new TextRun({ text: '' })] }));
@@ -485,6 +490,15 @@
         }));
         cur().push(new Paragraph({ children: [new TextRun({ text: '' })], spacing: { after: 0 } }));
         return;
+      }
+      /* 上下对照模式：原文一段在上、译文一段在下（每条 blocks 配一对）。
+       * 原文用灰色斜体、紧跟译文段之后，读者核对时能一眼分清哪段是哪段。 */
+      if (opts.bilingual && b.o && String(b.o).trim() && String(b.o).trim() !== String(b.text || '').trim()) {
+        cur().push(paraOf({
+          type: 'paragraph',
+          runs: [{ t: String(b.o), i: true, color: '6B7280', size: b.size }],
+          align: b.align
+        }, bodySize));
       }
       cur().push(paraOf(b, bodySize));
     };

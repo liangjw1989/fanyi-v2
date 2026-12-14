@@ -472,6 +472,10 @@
     const beforeTranslated = stat.translated;
     const pendingAtStart = units.filter(u => !finishedUnits.has(u)).length;
     let lastErr = null;          /* 这一轮里最有说服力的失败原因（用于报错文案） */
+    /* 跨批上下文：批与批之间模型看不到上一批，指代（"该研究""这些患者"）
+     * 和缩写在跨段时经常断掉。带上上一批最后一段原文与译文作为"仅供参照的
+     * 上文"（要求模型不要翻译它），能让段落之间的衔接稳定得多。 */
+    let prevContext = '';
     for (const batch of batches) {
       /* 换引擎重跑时，已经翻好的批直接跳过，不重复烧额度 */
       if (batch.items.every(x => finishedUnits.has(x.ref))) continue;
@@ -489,9 +493,12 @@
 
       while (reliable && attempt <= retries && !payloads) {
         try {
+          const sys = prevContext
+            ? system + '\n\n【上文参照】以下是紧邻本批之前的内容，仅用于保持术语、指代和语气一致，不要翻译：\n' + prevContext
+            : system;
           const raw = await callOnce({
             apiUrl: opts.apiUrl, text: batch.text, target: opts.target,
-            engine: engine, system: system, fetchImpl: opts.fetchImpl
+            engine: engine, system: sys, fetchImpl: opts.fetchImpl
           });
           stat.calls++;
           /* 标记少了 → 这一批不可信。注意：实测丢失是随机的（同一批重发多数能好），
@@ -545,6 +552,16 @@
         stat.calls += refs.length;
         stat.perSegmentFallback += refs.length;
       }
+
+      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */
+      try {
+        const li = batch.items[batch.items.length - 1];
+        const lt = payloads && payloads[payloads.length - 1];
+        if (li && li.ref && lt != null) {
+          prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
+            '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+        }
+      } catch (e) { /* 上下文只是锦上添花，失败不影响翻译 */ }
 
       /* 逐段处理：发现占位符被引擎吞掉时，单独重译这一段。
        * 实测这类丢失是随机的（同一段重发往往就能保住），所以重试非常有效。 */
