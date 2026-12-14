@@ -1824,6 +1824,11 @@
       return (hi - lo) >= h * 0.62;
     };
     pages.forEach(function (pg, pageIdx) {
+      /* 临时排查：作者行/段尾"丢字"。用 URL 加 &dbg=1 打开。 */
+      const DBG_P1 = (typeof location !== 'undefined' && /[?&]dbg=1/.test(location.search)) ||
+        (typeof process !== 'undefined' && process.env && process.env.DBG_TB);
+      const cntB = (arr) => (arr || []).filter(function (i) { return /Berntsen/.test(i.str || ''); }).length;
+      if (DBG_P1 && pageIdx === 0) console.log('[P1] start items=' + pg.items.length + ' berntsen=' + cntB(pg.items));
       /* 整页旋转（横版大表）：只留一张整页图，别让旋转文字碎片混进正文 */
       if (pg.figWhole) {
         const z = pg.figWhole;
@@ -1917,6 +1922,7 @@
         }
         if (drop.size) pg.items = pg.items.filter(function (it) { return !drop.has(it); });
       })();
+      if (DBG_P1 && pageIdx === 0) console.log('[P1] afterDisplay items=' + pg.items.length + ' berntsen=' + cntB(pg.items));
       /* 拆"跨栏拼接行"的空档阈值：期刊双栏中缝通常只有 10~15pt，默认 20pt 拆不开，
        * 于是左右两栏同一基线上的行被并成一条 522pt 宽的行，整页退化成单栏、
        * 标题被栏缝切碎（真实故障：Nature Medicine 首页）。10pt 仍在正常词距
@@ -2080,9 +2086,42 @@
        * 表格后面就是这么来的（Nature Table 1 实测）。 */
       const zoneKey = (z) => (z.y0down + z.y1down) / 2;
       if (ruleTables && ruleTables.length) {
-        const inTable = (it) => ruleTables.some(t => it.y0 >= t.top - 1 && it.y0 <= t.bot + 1);
+        /* 先把"真能出块"的表算出来：空表格（首页日期框那种 1×11 空格子）
+         * 会在 tableToIR 里被丢掉，它的区域**不能**再从正文里排除 ——
+         * 否则那块文字既没进表、也没进正文，整段人间蒸发（Nature 首页作者行
+         * 就是这么丢的：作者行落在伪表格的 top..bot 之间）。 */
+        const effTables = [];
+        for (const t of ruleTables) {
+          const block = tableToIR(t, bodySize);
+          if (block) effTables.push({ t: t, block: block });
+        }
+        const inTable = (it) => effTables.some(p => it.y0 >= p.t.top - 1 && it.y0 <= p.t.bot + 1);
         const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
-      const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false, wideGap: 10 }) : [];
+        if (DBG_P1 && pageIdx === 0) console.log('[P1] outside items=' + outside.length + ' berntsen=' + cntB(outside) + ' inTable=' + cntB(pg.items.filter(inTable)) + ' inZone=' + cntB(pg.items.filter(function (it) { return inZoneItem(it, { rawSpace: true }); })));
+        const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false, wideGap: 10 }) : [];
+        if (DBG_P1 && pageIdx === 0) {
+          let cb = 0;
+          for (const r of regs) for (const l of (r.lines || [])) for (const i of (l.items || [])) if (/Berntsen/.test(i.str || '')) cb++;
+          console.log('[P1] regs=' + regs.length + ' berntsenInRegs=' + cb);
+          for (let ri = 0; ri < regs.length; ri++) {
+            console.log('[P1] reg' + ri + ' y=' + Math.round((regs[ri].box || {}).y0 || 0) + ' lines=' + (regs[ri].lines || []).length);
+            (regs[ri].lines || []).slice(0, 8).forEach(function (l, li) {
+              console.log('[P1]   L' + li + ' y=' + Math.round(l.y0 || 0) + ' ' + JSON.stringify((l.items || []).map(function (i) { return i.str; }).join('').slice(0, 60)));
+            });
+            const segs = (regs[ri].lines || []).length ? segmentTableAndText(regs[ri].lines) : [];
+            console.log('[P1]   segs=' + segs.map(function (s) {
+              try {
+                if (s.kind === 'table') {
+                  const g = (s.table && s.table.grid) || [];
+                  return 'table:' + g.length + 'x' + ((g[0] || []).length) + ' cells=' + g.slice(0, 2).map(function (r) {
+                    return r.map(function (c) { return c && c.items ? (c.items.length + 'i') : 'noitems'; }).join('/');
+                  }).join('|');
+                }
+                return 'text:' + String((s.lines || []).map(function (l) { return (l.items || []).map(function (i) { return i.str; }).join(''); }).join(' ')).slice(0, 30);
+              } catch (e) { return 'ERR ' + e.message; }
+            }).join(' || '));
+          }
+        }
         const parts = [];
         for (const r of regs) {
           const bs = flatBlocksOf([r], bodySize);
@@ -2094,9 +2133,9 @@
             parts.push({ key: (typeof b._y === 'number' ? b._y : cy), blocks: [b] });
           }
         }
-        for (const t of ruleTables) {
-          const block = tableToIR(t, bodySize);
-          if (!block) continue;
+        for (const p of effTables) {
+          const t = p.t;
+          const block = p.block;
           /* 按"表格上沿"排，不按中心 y：并排两张表的中心 y 恰好错开，
            * 用中心会把右表排到左表前面（Nature Table 1 实测）。同高时按 x。 */
           const y = pg.yUp !== false ? (pg.height - t.bot) : t.top;
@@ -2951,7 +2990,17 @@
       for (const seg of segs) {
         if (seg.kind === 'table') {
           const block = tableToIR(seg.table, bodySize);
-          if (block) { block._y = lineY(seg.lines[0]); out.push(block); }
+          if (block) { block._y = lineY(seg.lines[0]); out.push(block); continue; }
+          /* 分段器偶尔会切出一个"没有网格"的空表格段（Nature 首页作者行就是
+           * 这样被吞掉的：整行落进 table 段，grid 为空，tableToIR 返回 null，
+           * 文字既不在表里也不在正文里）。这种情况把它的行退回段落，一个字都不丢。 */
+          if (seg.lines && seg.lines.length) {
+            const p2 = linesToParagraphs(splitLinesByGaps(seg.lines));
+            for (const para of p2) {
+              const b2 = paragraphToIR(para, bodySize, region);
+              if (b2) { b2._y = lineY((para.lines && para.lines[0]) || seg.lines[0]); out.push(b2); }
+            }
+          }
           continue;
         }
         const paras = linesToParagraphs(splitLinesByGaps(seg.lines));
