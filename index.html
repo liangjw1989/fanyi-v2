@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.31
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.32
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -570,7 +570,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.31';
+  const VERSION = '2.9.32';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -5172,7 +5172,16 @@
           const block = tableToIR(t, bodySize);
           if (block) effTables.push({ t: t, block: block });
         }
-        const inTable = (it) => effTables.some(p => it.y0 >= p.t.top - 1 && it.y0 <= p.t.bot + 1);
+        /* 判定"在表内"必须同时看 y 和 x：并排两张表时，左表的 y 区间几乎
+         * 覆盖整页高度，只按 y 判会把右栏正文整段当成"表内文字"，于是既没进
+         * 表、也没进正文 —— Nature 第 3 页右栏开头那段
+         * "The secondary analysis showed…" 就是这样消失的。 */
+        const inTable = (it) => effTables.some(function (p) {
+          const t = p.t;
+          if (it.y0 < t.top - 1 || it.y0 > t.bot + 1) return false;
+          const cx = ((it.x0 || 0) + (it.x1 || it.x0 || 0)) / 2;
+          return cx >= (t.x0 || 0) - 2 && cx <= (t.x1 || 0) + 2;
+        });
         const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
         if (DBG_P1 && pageIdx === 0) console.log('[P1] outside items=' + outside.length + ' berntsen=' + cntB(outside) + ' inTable=' + cntB(pg.items.filter(inTable)) + ' inZone=' + cntB(pg.items.filter(function (it) { return inZoneItem(it, { rawSpace: true }); })));
         const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false, wideGap: 10 }) : [];
@@ -6503,7 +6512,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.31 | sha256:6a48be5a2887d1d7 | 2026-12-14 -->
+<!-- build: v2.9.32 | sha256:8c08e71e897d206f | 2026-12-14 -->
 </body></html>`;
   }
 
@@ -9676,7 +9685,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.31';
+  const VERSION = '2.9.32';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），

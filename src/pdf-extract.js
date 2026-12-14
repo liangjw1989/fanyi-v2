@@ -2095,7 +2095,16 @@
           const block = tableToIR(t, bodySize);
           if (block) effTables.push({ t: t, block: block });
         }
-        const inTable = (it) => effTables.some(p => it.y0 >= p.t.top - 1 && it.y0 <= p.t.bot + 1);
+        /* 判定"在表内"必须同时看 y 和 x：并排两张表时，左表的 y 区间几乎
+         * 覆盖整页高度，只按 y 判会把右栏正文整段当成"表内文字"，于是既没进
+         * 表、也没进正文 —— Nature 第 3 页右栏开头那段
+         * "The secondary analysis showed…" 就是这样消失的。 */
+        const inTable = (it) => effTables.some(function (p) {
+          const t = p.t;
+          if (it.y0 < t.top - 1 || it.y0 > t.bot + 1) return false;
+          const cx = ((it.x0 || 0) + (it.x1 || it.x0 || 0)) / 2;
+          return cx >= (t.x0 || 0) - 2 && cx <= (t.x1 || 0) + 2;
+        });
         const outside = pg.items.filter(it => !inTable(it) && !inZoneItem(it, { rawSpace: true }));
         if (DBG_P1 && pageIdx === 0) console.log('[P1] outside items=' + outside.length + ' berntsen=' + cntB(outside) + ' inTable=' + cntB(pg.items.filter(inTable)) + ' inZone=' + cntB(pg.items.filter(function (it) { return inZoneItem(it, { rawSpace: true }); })));
         const regs = outside.length ? layout.analyzePage(outside, { yUp: pg.yUp !== false, wideGap: 10 }) : [];
