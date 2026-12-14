@@ -464,8 +464,11 @@
         } else {
           widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
         }
-        const rows = (b.rows || []).map(row => new TableRow({
-          children: row.map(c => cellOf(c || { text: '' }, widths))
+        /* 首行设为"标题行"（w:tblHeader）：表格跨页时 Word 会自动重复表头，
+         * 否则第 2 页起只剩数据行，读者不知道每列是什么。 */
+        const rows = (b.rows || []).map((row, ri) => new TableRow({
+          children: row.map(c => cellOf(c || { text: '' }, widths)),
+          tableHeader: ri === 0
         }));
         cur().push(new Table({
           rows,

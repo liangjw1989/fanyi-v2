@@ -2966,6 +2966,16 @@
 
   function tableToIR(t, bodySize) {
     if (!t || !t.grid || !t.grid.length) return null;
+    /* 整张表一个字都没有 = 伪表格（首页 Received/Accepted 日期框被识别成
+     * 11 个空格子）。这种表在 Word 里只是一排空框，直接丢掉。 */
+    let anyText = false;
+    for (const row of t.grid) {
+      for (const cell of (row || [])) {
+        if (cell && cell.items && cell.items.some(it => (it.str || '').trim())) { anyText = true; break; }
+      }
+      if (anyText) break;
+    }
+    if (!anyText) return null;
     /* 只有一列的"表格"不是表（首页 Received/Accepted/Published 那个日期框
      * 被 recognize 成 1×11 的表，Word 里是一堆空格子）。退回段落，
      * 文字一个都不丢。 */

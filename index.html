@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.29
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.30
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -570,7 +570,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.29';
+  const VERSION = '2.9.30';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -6043,6 +6043,16 @@
 
   function tableToIR(t, bodySize) {
     if (!t || !t.grid || !t.grid.length) return null;
+    /* 整张表一个字都没有 = 伪表格（首页 Received/Accepted 日期框被识别成
+     * 11 个空格子）。这种表在 Word 里只是一排空框，直接丢掉。 */
+    let anyText = false;
+    for (const row of t.grid) {
+      for (const cell of (row || [])) {
+        if (cell && cell.items && cell.items.some(it => (it.str || '').trim())) { anyText = true; break; }
+      }
+      if (anyText) break;
+    }
+    if (!anyText) return null;
     /* 只有一列的"表格"不是表（首页 Received/Accepted/Published 那个日期框
      * 被 recognize 成 1×11 的表，Word 里是一堆空格子）。退回段落，
      * 文字一个都不丢。 */
@@ -6444,7 +6454,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.29 | sha256:dc6308a8ccb172bf | 2026-12-13 -->
+<!-- build: v2.9.30 | sha256:4bc2c6be20eef069 | 2026-12-14 -->
 </body></html>`;
   }
 
@@ -7078,8 +7088,11 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         } else {
           widths = weights.map(w => Math.max(600, Math.round(contentW * w / tot * TWIP_PER_PT)));
         }
-        const rows = (b.rows || []).map(row => new TableRow({
-          children: row.map(c => cellOf(c || { text: '' }, widths))
+        /* 首行设为"标题行"（w:tblHeader）：表格跨页时 Word 会自动重复表头，
+         * 否则第 2 页起只剩数据行，读者不知道每列是什么。 */
+        const rows = (b.rows || []).map((row, ri) => new TableRow({
+          children: row.map(c => cellOf(c || { text: '' }, widths)),
+          tableHeader: ri === 0
         }));
         cur().push(new Table({
           rows,
@@ -9614,7 +9627,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.29';
+  const VERSION = '2.9.30';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：只保留 Word。
    * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
