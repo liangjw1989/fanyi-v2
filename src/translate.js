@@ -545,6 +545,7 @@
         if (ENGINE_MARKER_RELIABLE[relKey] === undefined) ENGINE_MARKER_RELIABLE[relKey] = true;
       }
 
+      let fromFallback = false;
       if (!payloads) {
         /* 逐段单独翻译：请求里只有一个片段，标记由程序自己包，物理上不可能丢 */
         payloads = await translateOneByOne(refs, {
@@ -554,6 +555,44 @@
         }, null);
         stat.calls += refs.length;
         stat.perSegmentFallback += refs.length;
+        fromFallback = true;
+      }
+
+      /* 批量翻译时引擎偶尔把相邻两段的译文并进一段（另一段留空），例如
+       * 作者名格与单位格并成一句（真实故障：Frontiers 首页
+       * ", Cui Li, Xiaomin Zhou,Kemei Wu, Miaomiao Wan"）。
+       * 检测：某段译文里完整包含同批另一段的原文（去非字母数字、小写后
+       * 仍包含、且该原文 ≥8 字符）→ 这两段都作废，逐段单独重译。
+       * 逐段回退模式不存在跨段合并，直接跳过。 */
+      if (!fromFallback) {
+        try {
+          for (let i = 0; i < refs.length; i++) {
+            const p = payloads[i] == null ? null : String(stripSegMarkers(payloads[i]));
+            if (p == null || p === '') continue;
+            const pn = p.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+            for (let j = 0; j < refs.length; j++) {
+              if (i === j) continue;
+              const o = String(refs[j].payload || refs[j].text || '').trim();
+              if (o.length < 8) continue;
+              const on = o.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+              if (on.length >= 8 && pn.includes(on)) { payloads[i] = null; payloads[j] = null; break; }
+            }
+          }
+          for (let i = 0; i < refs.length; i++) {
+            if (payloads[i] != null) continue;
+            const u = refs[i];
+            if (!String(u.payload || u.text || '').trim()) continue;
+            try {
+              const again = await translateOneByOne([u], {
+                apiUrl: opts.apiUrl, target: opts.target, system: system,
+                engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine,
+                concurrency: 1
+              }, null);
+              stat.calls++;
+              if (again[0] != null && again[0] !== '') payloads[i] = again[0];
+            } catch (e) { /* 保留原文，不因加固逻辑拖垮主流程 */ }
+          }
+        } catch (e) { /* 检测只是加固，失败不影响翻译 */ }
       }
 
       /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */

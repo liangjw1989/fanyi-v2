@@ -75,14 +75,55 @@
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
           return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim(), segs: l.segs || null };
         });
+      /* 大字号行（标题）被 pdf-extract 抽走了，不在 p.lines 里；原位路线
+       * 必须补译叠加，否则底图英文标题直接露出（真实故障：Frontiers 首页）。
+       * 几何是原始方向：yUp 页锚点取 max(p.yTop, 各行 yTopRaw) 还原页面位置。 */
+      const dispRows = (p.display || []).filter(d => d && d.txt && String(d.txt).trim());
+      if (dispRows.length) {
+        const anchor = (p.yUp === false) ? 0
+          : Math.max(p.yTop || 0, Math.max.apply(null, dispRows.map(d => d.yTopRaw || 0)));
+        for (const d of dispRows) {
+          const top = (p.yUp === false) ? d.yTopRaw : (anchor - d.yTopRaw);
+          const size = d.size || 14;
+          const x = (d.x0 != null) ? d.x0 : 56;
+          const x1 = (d.x1 != null) ? d.x1 : (x + Math.max(80, String(d.txt).length * size * 0.5));
+          yupLines.push({ x: x, y: H - (top + size), top: top, size: size, x1: x1, text: String(d.txt).trim(), segs: null, display: true });
+        }
+      }
       const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
         : (typeof window !== 'undefined' ? window.LingyiLayout : null);
-      const ordered = (L && L.orderByColumns) ? L.orderByColumns(yupLines, p.width)
-        : yupLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      /* 全宽大字号行不进分栏排序（会把两栏并成一栏），单独按视觉 y 插回。 */
+      const dispLines = yupLines.filter(l => l.display);
+      const bodyLines = yupLines.filter(l => !l.display);
+      const orderedBody = (L && L.orderByColumns) ? L.orderByColumns(bodyLines, p.width)
+        : bodyLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const ordered = orderedBody.slice();
+      dispLines.sort((a, b) => b.y - a.y);
+      for (const d of dispLines) {
+        let idx = orderedBody.length;
+        for (let i = 0; i < orderedBody.length; i++) {
+          if (orderedBody[i].y < d.y) { idx = i; break; }
+        }
+        ordered.splice(idx, 0, d);
+      }
       const lines = ordered;
 
       const blocks = [];
       let cur = null;
+      /* 人名列表（作者行、引文署名）：不翻译、不产块——底图英文原名原样保留，
+       * 零 API 调用、零错乱（真实故障：作者行被引擎整批重排成
+       * ", Cui Li, Xiaomin Zhou,Kemei Wu, Miaomiao Wan"）。判据：≥2 个
+       * 逗号分隔的词条、每条都是"名+姓（或首字母）"两词形态、整行无数字。
+       * 单词条（Background, Methods 这类标题）不满足两词形态，不会误伤。 */
+      const isNameList = (t) => {
+        const s = String(t || '').trim().replace(/[，、]/g, ',');
+        if (s.length < 12 || s.length > 200) return false;
+        if (/\d/.test(s)) return false;
+        const parts = s.split(',').map(x => x.trim()).filter(Boolean);
+        if (parts.length < 2) return false;
+        const tok = /^[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*){1,3}$/;
+        return parts.every(x => tok.test(x));
+      };
       for (const l of lines) {
         /* 表格行/多列行：每格一个块，各自翻译并放回原格，保住列对齐。
          * 纯数字/符号格与基因号格（无连续小写字母、≤12 字符）不产块——
@@ -93,6 +134,7 @@
           for (const sg of l.segs) {
             const t = String(sg.t || '').trim();
             if (!t) continue;
+            if (isNameList(t)) continue;
             if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
             if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
             blocks.push({
@@ -140,6 +182,15 @@
           cur = null;
         }
         if (cur) {
+          /* 小标签行（EDITED BY / *CORRESPONDENCE / CITATION…）自成一块，
+           * 不与上下行合并：合并会把"美国埃默里大学 *通讯作者 Miaomiao Wan"
+           * 煮成一锅（真实故障：Frontiers 首页侧栏标签粘到下一行）。 */
+          const labelLike = (t) => {
+            const s = String(t || '').trim();
+            if (s.length < 2 || s.length > 28) return false;
+            if (/^\*?[A-Z][A-Z\s:&()/\-']+$/.test(s)) return true;
+            return false;
+          };
           const sameIndent = Math.abs(l.x - cur.x) <= 6;
           /* 首行缩进：后续行比首行更靠左、且首行已经排到接近右边界，
              说明它们属于同一段（期刊首行缩进 1~2 个字）。
@@ -147,7 +198,10 @@
           const indentBack = (l.x < cur.x) && (cur.x - l.x) <= Math.max(12, cur.size * 2.6) &&
             (cur.x1 >= cur.maxRight - Math.max(6, cur.size * 2.2));
           const closeY = (l.top - cur.yEnd) < Math.max(3.2, l.size * 1.15);
-          if (closeY && (sameIndent || indentBack)) {
+          if (labelLike(cur.text) || labelLike(l.text)) {
+            blocks.push(cur);
+            cur = null;
+          } else if (closeY && (sameIndent || indentBack)) {
             const prev = cur.text;
             const next = l.text;
             const needSpace = /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9(]/.test(next);
@@ -158,9 +212,12 @@
             /* 合并后块左边界取更靠左的那个（正文左边界） */
             if (l.x < cur.x) cur.x = l.x;
             continue;
+          } else {
+            blocks.push(cur);
           }
-          blocks.push(cur);
         }
+        /* 作者行/署名列表整行跳过：保留底图英文原名，避免引擎重排人名 */
+        if (isNameList(l.text)) continue;
         cur = {
           x: Math.round(l.x * 10) / 10,
           y: Math.round(l.top * 10) / 10,

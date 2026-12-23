@@ -1859,6 +1859,7 @@
        * "IVF versus " / "ICSI" / " in patients without" 几块，再分到左右两栏。
        * 摘出来之后：标题是一整行 heading，正文照常分栏。 */
       const dispBlocks = [];
+      const dispGeom = [];
       (function pullDisplayText() {
         const big = pg.items.filter(function (it) { return (it.size || 0) > bodySize * 1.55 && it.str && it.str.trim(); });
         if (!big.length) return;
@@ -1916,6 +1917,18 @@
         }
         for (const r of merged) {
           r.items.forEach(function (i) { drop.add(i); });
+          /* 原位 PDF 路线只读 pageMeta，必须把被抽走的大字号行的原始几何
+           * 一并带出去（y 按本页原始方向：yUp 页 y1 是顶、yDown 页 y0 是顶）。 */
+          const xs = r.items.map(function (i) { return i.x0; });
+          const xe = r.items.map(function (i) { return i.x1; });
+          const yTopRaw = (pg.yUp === false) ? Math.min.apply(null, r.items.map(function (i) { return i.y0; }))
+            : Math.max.apply(null, r.items.map(function (i) { return i.y1; }));
+          const yBotRaw = (pg.yUp === false) ? Math.max.apply(null, r.items.map(function (i) { return i.y1; }))
+            : Math.min.apply(null, r.items.map(function (i) { return i.y0; }));
+          dispGeom.push({
+            x0: Math.min.apply(null, xs), x1: Math.max.apply(null, xe),
+            yTopRaw: yTopRaw, yBotRaw: yBotRaw, size: r.size, txt: r.txt
+          });
           dispBlocks.push({
             id: core.uid('b'), type: 'heading', size: Math.round(r.size * 10) / 10,
             runs: [{ t: r.txt, b: false, i: false }]
@@ -1975,26 +1988,48 @@
           /* 表格行/多列行：从行内 items 的 x 间隙提取单元格（segs）。
            * 用途：原位 PDF 路线把每格当独立块翻译并放回原格，保住列对齐。
            * 判据：间隙 ≥ max(4.5, 0.8×字号) 算新格；≥3 格，或 2 格但最大
-           * 间隙 ≥ max(10, 1.8×字号)。普通正文单词间隙远小于此，不会误拆。 */
+           * 间隙 ≥ max(10, 1.8×字号)。普通正文单词间隙远小于此，不会误拆。
+           * 栏缝强制断格：同一基线上侧栏与主栏被 groupLines 并成一条跨栏行
+           * （真实故障：Frontiers 侧栏 ACCEPTED/PUBLISHED 与主栏正文/作者行
+           * 同基线粘连），栏缝只有 4~15pt 拆不开。凡 items 间隙跨过区域盒子
+           * 之间的栏缝（沟宽 2~60pt），强制开新格；发生过强制断格即接受 segs，
+           * 即使只拆出 2 格。 */
           let segs = null;
           const lnItems = (ln.items || []).filter(i => i && i.str != null && String(i.str).trim() !== '').slice().sort((a, b) => a.x0 - b.x0);
           if (lnItems.length > 1) {
             const size = ln.size || 10;
             const gapTh = Math.max(4.5, size * 0.8);
+            const gutters = [];
+            if (regions && regions.length > 1) {
+              const bxr = (r) => (r.span && r.span.width ? r.span : (r.box || null));
+              const boxes = regions.map(bxr).filter(function (b) {
+                return b && (b.x1 - b.x0) >= 40;
+              }).sort((a, b) => a.x0 - b.x0);
+              for (let i = 0; i + 1 < boxes.length; i++) {
+                const g = boxes[i + 1].x0 - boxes[i].x1;
+                if (g >= 2 && g <= 60) gutters.push({ a: boxes[i].x1, b: boxes[i + 1].x0 });
+              }
+            }
             const cells = [];
-            let cur = null, maxGap = 0;
+            let cur = null, maxGap = 0, forced = 0;
             for (const it of lnItems) {
               if (cur) {
                 const g = it.x0 - cur.x1;
                 if (g > maxGap) maxGap = g;
-                if (g >= gapTh) { cells.push(cur); cur = null; }
+                let cut = g >= gapTh;
+                if (!cut) {
+                  for (const gu of gutters) {
+                    if (cur.x1 <= gu.a + 0.5 && it.x0 >= gu.b - 0.5) { cut = true; forced++; break; }
+                  }
+                }
+                if (cut) { cells.push(cur); cur = null; }
               }
               if (!cur) cur = { x: it.x0, x1: it.x1, t: String(it.str) };
               else { if (it.x1 > cur.x1) cur.x1 = it.x1; cur.t += String(it.str); }
             }
             if (cur) cells.push(cur);
             const bigGap = maxGap >= Math.max(10, size * 1.8);
-            if (cells.length >= 3 || (cells.length === 2 && bigGap)) {
+            if (forced > 0 || cells.length >= 3 || (cells.length === 2 && bigGap)) {
               segs = cells.map(c => ({
                 x: Math.round(c.x * 10) / 10,
                 x1: Math.round(c.x1 * 10) / 10,
@@ -2031,6 +2066,13 @@
         })),
         lines: allLines,
         lineCount: allLines.length,
+        /* 被 pullDisplayText 抽走的大字号行（标题/章节题），带原始几何，
+         * 原位 PDF 路线靠它补译标题（否则底图英文标题直接露出）。 */
+        display: (dispGeom || []).map(d => ({
+          x0: Math.round(d.x0 * 10) / 10, x1: Math.round(d.x1 * 10) / 10,
+          yTopRaw: Math.round(d.yTopRaw * 10) / 10, yBotRaw: Math.round(d.yBotRaw * 10) / 10,
+          size: d.size, txt: d.txt.slice(0, 400)
+        })),
         /* 图片区（诊断用）：矩形 + 认出来的行数 + 矢量图元数 */
         zones: (pg.zones || []).map(z => ({
           kind: z.kind, x0: Math.round(z.x0), x1: Math.round(z.x1),
