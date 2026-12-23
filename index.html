@@ -6596,7 +6596,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.38 | sha256:4e59a0b10955a4eb | 2026-12-23 -->
+<!-- build: v2.9.38 | sha256:33f0a7e42df400ae | 2026-12-23 -->
 </body></html>`;
   }
 
@@ -7994,15 +7994,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       let cur = null;
       /* 人名列表（作者行、引文署名）：不翻译、不产块——底图英文原名原样保留，
        * 零 API 调用、零错乱（真实故障：作者行被引擎整批重排成
-       * ", Cui Li, Xiaomin Zhou,Kemei Wu, Miaomiao Wan"）。判据：≥3 个
-       * 逗号分隔的词条、每条都是"名 姓/首字母"形态、整行无数字。 */
+       * ", Cui Li, Xiaomin Zhou,Kemei Wu, Miaomiao Wan"）。判据：≥2 个
+       * 逗号分隔的词条、每条都是"名+姓（或首字母）"两词形态、整行无数字。
+       * 单词条（Background, Methods 这类标题）不满足两词形态，不会误伤。 */
       const isNameList = (t) => {
         const s = String(t || '').trim().replace(/[，、]/g, ',');
         if (s.length < 12 || s.length > 200) return false;
         if (/\d/.test(s)) return false;
         const parts = s.split(',').map(x => x.trim()).filter(Boolean);
-        if (parts.length < 3) return false;
-        const tok = /^[A-ZÀ-Ž][A-Za-z'’\-.]*(\s+[A-ZÀ-Ž]\.?)*$/;
+        if (parts.length < 2) return false;
+        const tok = /^[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*){1,3}$/;
         return parts.every(x => tok.test(x));
       };
       for (const l of lines) {
@@ -9756,6 +9757,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         if (ENGINE_MARKER_RELIABLE[relKey] === undefined) ENGINE_MARKER_RELIABLE[relKey] = true;
       }
 
+      let fromFallback = false;
       if (!payloads) {
         /* 逐段单独翻译：请求里只有一个片段，标记由程序自己包，物理上不可能丢 */
         payloads = await translateOneByOne(refs, {
@@ -9765,6 +9767,44 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         }, null);
         stat.calls += refs.length;
         stat.perSegmentFallback += refs.length;
+        fromFallback = true;
+      }
+
+      /* 批量翻译时引擎偶尔把相邻两段的译文并进一段（另一段留空），例如
+       * 作者名格与单位格并成一句（真实故障：Frontiers 首页
+       * ", Cui Li, Xiaomin Zhou,Kemei Wu, Miaomiao Wan"）。
+       * 检测：某段译文里完整包含同批另一段的原文（去非字母数字、小写后
+       * 仍包含、且该原文 ≥8 字符）→ 这两段都作废，逐段单独重译。
+       * 逐段回退模式不存在跨段合并，直接跳过。 */
+      if (!fromFallback) {
+        try {
+          for (let i = 0; i < refs.length; i++) {
+            const p = payloads[i] == null ? null : String(stripSegMarkers(payloads[i]));
+            if (p == null || p === '') continue;
+            const pn = p.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+            for (let j = 0; j < refs.length; j++) {
+              if (i === j) continue;
+              const o = String(refs[j].payload || refs[j].text || '').trim();
+              if (o.length < 8) continue;
+              const on = o.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+              if (on.length >= 8 && pn.includes(on)) { payloads[i] = null; payloads[j] = null; break; }
+            }
+          }
+          for (let i = 0; i < refs.length; i++) {
+            if (payloads[i] != null) continue;
+            const u = refs[i];
+            if (!String(u.payload || u.text || '').trim()) continue;
+            try {
+              const again = await translateOneByOne([u], {
+                apiUrl: opts.apiUrl, target: opts.target, system: system,
+                engine: engine, fetchImpl: opts.fetchImpl, delay: opts.delay, fallbackEngine: engine,
+                concurrency: 1
+              }, null);
+              stat.calls++;
+              if (again[0] != null && again[0] !== '') payloads[i] = again[0];
+            } catch (e) { /* 保留原文，不因加固逻辑拖垮主流程 */ }
+          }
+        } catch (e) { /* 检测只是加固，失败不影响翻译 */ }
       }
 
       /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */
