@@ -38,6 +38,26 @@
    * 块有两个用途：① 翻译单元（整段翻译质量远好于逐行）
    *               ② 涂白 / 写译文的位置框
    */
+  /* ---- 参考文献条目合并 ----
+   * 参考文献一行一行翻译会得到"作者名中文标题 + 英文期刊 + 页码碎片"的中英混杂
+   * （真实故障：jk 综述第 6 页整页乱码式混排），必须先把一个条目的若干行并成
+   * 一整块再翻。判据保守：只有"以作者名（可带编号）开头"才认条目，续行要求
+   * 同列、紧邻、且像条目内容（年份/卷期/et al/数字开头）。正文不会被误并。 */
+  function refEntryStart(t) {
+    const s = String(t || '').trim();
+    if (!s) return false;
+    if (/^\[\d+\]/.test(s)) return true;
+    return /^(?:\d{1,3}\.\s*)?[A-ZÀ-Ž][A-Za-z'’\-À-ž]+(?:\s+[A-Z]{1,4})[.,]/.test(s);
+  }
+  function refContLine(t) {
+    const s = String(t || '').trim();
+    if (!s) return false;
+    if (/\b(?:19|20)\d{2}\b/.test(s)) return true;
+    if (/\d+\s*\(\s*\d+\s*\)\s*:\s*\d/.test(s)) return true;
+    if (/\bet al\b/i.test(s)) return true;
+    if (/;\s*\d+\s*[:,-]/.test(s)) return true;
+    return false;
+  }
   function buildBlocks(pages) {
     return (pages || []).map(p => {
       const H = p.height || 842;
@@ -88,6 +108,37 @@
           }
           continue;
         }
+        /* 参考文献：新条目开始 → 关掉当前块（含正在合并的参考文献块） */
+        if (refEntryStart(l.text)) {
+          if (cur) { blocks.push(cur); cur = null; }
+          cur = {
+            x: Math.round(l.x * 10) / 10,
+            y: Math.round(l.top * 10) / 10,
+            yEnd: l.top + l.size,
+            x1: l.x1,
+            maxRight: l.x1,
+            size: l.size,
+            text: l.text,
+            ref: true
+          };
+          continue;
+        }
+        /* 正在合并参考文献：同列/悬挂缩进、紧邻、像条目内容的行并进当前条目 */
+        if (cur && cur.ref) {
+          const hang = l.x >= cur.x - 6 && l.x <= cur.x + Math.max(14, cur.size * 2.2);
+          const closeY = (l.top - cur.yEnd) < Math.max(3.2, l.size * 1.15);
+          const pureNum = /^\d{1,3}\.\s*$/.test(String(l.text).trim());
+          const cont = hang && closeY && !pureNum &&
+            (refContLine(l.text) || /^[a-z(0-9]/.test(String(l.text).trim()));
+          if (cont) {
+            cur.text += ' ' + String(l.text).trim();
+            cur.yEnd = l.top + l.size;
+            cur.x1 = Math.max(cur.x1, l.x1);
+            continue;
+          }
+          blocks.push(cur);
+          cur = null;
+        }
         if (cur) {
           const sameIndent = Math.abs(l.x - cur.x) <= 6;
           /* 首行缩进：后续行比首行更靠左、且首行已经排到接近右边界，
@@ -122,11 +173,26 @@
       }
       if (cur) blocks.push(cur);
 
+      /* 有的 PDF 把两条条目排在同一行（"…287. 41. Chiauzzi VA, Bu…"），
+       * 合并时会把两条并进一块；翻译前按"n. 作者名,"边界再切回独立条目。 */
+      const final = [];
+      for (const b of blocks) {
+        if (!b.ref) { final.push(b); continue; }
+        const parts = String(b.text).split(/(?<!\d)(?=\d{1,3}\.\s*[A-ZÀ-Ž][A-Za-z'’\-]+(?:\s+[A-Z]{1,4})[.,])/);
+        for (const pt of parts) {
+          if (pt && pt.trim()) {
+            const nb = { x: b.x, y: b.y, yEnd: b.yEnd, x1: b.x1, maxRight: b.maxRight, size: b.size, text: pt.trim() };
+            if (b.narrow) nb.narrow = true;
+            final.push(nb);
+          }
+        }
+      }
+
       return {
         number: p.number,
         width: p.width,
         height: p.height,
-        blocks: blocks.map(b => ({
+        blocks: final.map(b => ({
           x: b.x, y: b.y,
           w: b.narrow ? Math.max(5, b.x1 - b.x) : Math.max(40, b.x1 - b.x),
           h: Math.max(b.size * 1.1, b.yEnd - b.y),
