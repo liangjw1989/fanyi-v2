@@ -124,6 +124,16 @@
         const tok = /^[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*){1,3}$/;
         return parts.every(x => tok.test(x));
       };
+      /* 元数据行不翻译（底图原样保留）：① "*名字"这类通讯作者星标行
+       * （真实故障：引擎把 "*, Huiqin Zhou" 翻成 "*通讯作者"，名字还丢了）；
+       * ② 含邮箱的行（真实故障：通讯邮箱行被翻得七零八落）。 */
+      const isMetaline = (t) => {
+        const s = String(t || '').trim();
+        if (!s) return false;
+        if (/^\*[,，\s]*[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*)*$/.test(s)) return true;
+        if (/@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/.test(s)) return true;
+        return false;
+      };
       for (const l of lines) {
         /* 表格行/多列行：每格一个块，各自翻译并放回原格，保住列对齐。
          * 纯数字/符号格与基因号格（无连续小写字母、≤12 字符）不产块——
@@ -135,6 +145,7 @@
             const t = String(sg.t || '').trim();
             if (!t) continue;
             if (isNameList(t)) continue;
+            if (isMetaline(t)) continue;
             if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
             if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
             blocks.push({
@@ -152,7 +163,7 @@
         }
         /* 整行人名（引文署名、作者行）：不产块，底图英文原名原样保留
          * （此前只挡 segs 分格，普通行漏挡，引文署名仍发引擎还引发并段）。 */
-        if (isNameList(l.text)) {
+        if (isNameList(l.text) || isMetaline(l.text)) {
           if (cur) { blocks.push(cur); cur = null; }
           continue;
         }

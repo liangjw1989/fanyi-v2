@@ -604,13 +604,17 @@
         } catch (e) { /* 检测只是加固，失败不影响翻译 */ }
       }
 
-      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */
+      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部）。
+       * perSegment（一块一请求）模式下禁用：模型会把上文译文字面抄进输出
+       * （真实故障：原位 PDF 侧栏版权行译文 = 前一块正文译文 + 版权译文）。 */
       try {
-        const li = batch.items[batch.items.length - 1];
-        const lt = payloads && payloads[payloads.length - 1];
-        if (li && li.ref && lt != null) {
-          prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
-            '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+        if (!opts.perSegment) {
+          const li = batch.items[batch.items.length - 1];
+          const lt = payloads && payloads[payloads.length - 1];
+          if (li && li.ref && lt != null) {
+            prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
+              '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+          }
         }
       } catch (e) { /* 上下文只是锦上添花，失败不影响翻译 */ }
 

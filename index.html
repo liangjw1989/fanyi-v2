@@ -6596,7 +6596,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.39 | sha256:7445da9f7d33e515 | 2026-12-23 -->
+<!-- build: v2.9.39 | sha256:a1bbc07365630d67 | 2026-12-23 -->
 </body></html>`;
   }
 
@@ -8006,6 +8006,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         const tok = /^[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*){1,3}$/;
         return parts.every(x => tok.test(x));
       };
+      /* 元数据行不翻译（底图原样保留）：① "*名字"这类通讯作者星标行
+       * （真实故障：引擎把 "*, Huiqin Zhou" 翻成 "*通讯作者"，名字还丢了）；
+       * ② 含邮箱的行（真实故障：通讯邮箱行被翻得七零八落）。 */
+      const isMetaline = (t) => {
+        const s = String(t || '').trim();
+        if (!s) return false;
+        if (/^\*[,，\s]*[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*)*$/.test(s)) return true;
+        if (/@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/.test(s)) return true;
+        return false;
+      };
       for (const l of lines) {
         /* 表格行/多列行：每格一个块，各自翻译并放回原格，保住列对齐。
          * 纯数字/符号格与基因号格（无连续小写字母、≤12 字符）不产块——
@@ -8017,6 +8027,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
             const t = String(sg.t || '').trim();
             if (!t) continue;
             if (isNameList(t)) continue;
+            if (isMetaline(t)) continue;
             if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
             if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
             blocks.push({
@@ -8034,7 +8045,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         }
         /* 整行人名（引文署名、作者行）：不产块，底图英文原名原样保留
          * （此前只挡 segs 分格，普通行漏挡，引文署名仍发引擎还引发并段）。 */
-        if (isNameList(l.text)) {
+        if (isNameList(l.text) || isMetaline(l.text)) {
           if (cur) { blocks.push(cur); cur = null; }
           continue;
         }
@@ -9822,13 +9833,17 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         } catch (e) { /* 检测只是加固，失败不影响翻译 */ }
       }
 
-      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部） */
+      /* 用这一批的最后一段更新"上文参照"（原文 + 已有译文各取尾部）。
+       * perSegment（一块一请求）模式下禁用：模型会把上文译文字面抄进输出
+       * （真实故障：原位 PDF 侧栏版权行译文 = 前一块正文译文 + 版权译文）。 */
       try {
-        const li = batch.items[batch.items.length - 1];
-        const lt = payloads && payloads[payloads.length - 1];
-        if (li && li.ref && lt != null) {
-          prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
-            '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+        if (!opts.perSegment) {
+          const li = batch.items[batch.items.length - 1];
+          const lt = payloads && payloads[payloads.length - 1];
+          if (li && li.ref && lt != null) {
+            prevContext = '原文：' + String(li.ref.original || li.text || '').slice(-300) +
+              '\n译文：' + String(stripSegMarkers(lt)).slice(-300);
+          }
         }
       } catch (e) { /* 上下文只是锦上添花，失败不影响翻译 */ }
 
