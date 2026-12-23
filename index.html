@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.36
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.37
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -574,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.36';
+  const VERSION = '2.9.37';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -4940,6 +4940,7 @@
        * "IVF versus " / "ICSI" / " in patients without" 几块，再分到左右两栏。
        * 摘出来之后：标题是一整行 heading，正文照常分栏。 */
       const dispBlocks = [];
+      const dispGeom = [];
       (function pullDisplayText() {
         const big = pg.items.filter(function (it) { return (it.size || 0) > bodySize * 1.55 && it.str && it.str.trim(); });
         if (!big.length) return;
@@ -4997,6 +4998,18 @@
         }
         for (const r of merged) {
           r.items.forEach(function (i) { drop.add(i); });
+          /* 原位 PDF 路线只读 pageMeta，必须把被抽走的大字号行的原始几何
+           * 一并带出去（y 按本页原始方向：yUp 页 y1 是顶、yDown 页 y0 是顶）。 */
+          const xs = r.items.map(function (i) { return i.x0; });
+          const xe = r.items.map(function (i) { return i.x1; });
+          const yTopRaw = (pg.yUp === false) ? Math.min.apply(null, r.items.map(function (i) { return i.y0; }))
+            : Math.max.apply(null, r.items.map(function (i) { return i.y1; }));
+          const yBotRaw = (pg.yUp === false) ? Math.max.apply(null, r.items.map(function (i) { return i.y1; }))
+            : Math.min.apply(null, r.items.map(function (i) { return i.y0; }));
+          dispGeom.push({
+            x0: Math.min.apply(null, xs), x1: Math.max.apply(null, xe),
+            yTopRaw: yTopRaw, yBotRaw: yBotRaw, size: r.size, txt: r.txt
+          });
           dispBlocks.push({
             id: core.uid('b'), type: 'heading', size: Math.round(r.size * 10) / 10,
             runs: [{ t: r.txt, b: false, i: false }]
@@ -5112,6 +5125,13 @@
         })),
         lines: allLines,
         lineCount: allLines.length,
+        /* 被 pullDisplayText 抽走的大字号行（标题/章节题），带原始几何，
+         * 原位 PDF 路线靠它补译标题（否则底图英文标题直接露出）。 */
+        display: (dispGeom || []).map(d => ({
+          x0: Math.round(d.x0 * 10) / 10, x1: Math.round(d.x1 * 10) / 10,
+          yTopRaw: Math.round(d.yTopRaw * 10) / 10, yBotRaw: Math.round(d.yBotRaw * 10) / 10,
+          size: d.size, txt: d.txt.slice(0, 400)
+        })),
         /* 图片区（诊断用）：矩形 + 认出来的行数 + 矢量图元数 */
         zones: (pg.zones || []).map(z => ({
           kind: z.kind, x0: Math.round(z.x0), x1: Math.round(z.x1),
@@ -6554,7 +6574,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.36 | sha256:6fc38686f4e85a17 | 2026-12-23 -->
+<!-- build: v2.9.37 | sha256:a75c7e3f0ef4687c | 2026-12-23 -->
 </body></html>`;
   }
 
@@ -7915,10 +7935,37 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
           return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim(), segs: l.segs || null };
         });
+      /* 大字号行（标题）被 pdf-extract 抽走了，不在 p.lines 里；原位路线
+       * 必须补译叠加，否则底图英文标题直接露出（真实故障：Frontiers 首页）。
+       * 几何是原始方向：yUp 页锚点取 max(p.yTop, 各行 yTopRaw) 还原页面位置。 */
+      const dispRows = (p.display || []).filter(d => d && d.txt && String(d.txt).trim());
+      if (dispRows.length) {
+        const anchor = (p.yUp === false) ? 0
+          : Math.max(p.yTop || 0, Math.max.apply(null, dispRows.map(d => d.yTopRaw || 0)));
+        for (const d of dispRows) {
+          const top = (p.yUp === false) ? d.yTopRaw : (anchor - d.yTopRaw);
+          const size = d.size || 14;
+          const x = (d.x0 != null) ? d.x0 : 56;
+          const x1 = (d.x1 != null) ? d.x1 : (x + Math.max(80, String(d.txt).length * size * 0.5));
+          yupLines.push({ x: x, y: H - (top + size), top: top, size: size, x1: x1, text: String(d.txt).trim(), segs: null, display: true });
+        }
+      }
       const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
         : (typeof window !== 'undefined' ? window.LingyiLayout : null);
-      const ordered = (L && L.orderByColumns) ? L.orderByColumns(yupLines, p.width)
-        : yupLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      /* 全宽大字号行不进分栏排序（会把两栏并成一栏），单独按视觉 y 插回。 */
+      const dispLines = yupLines.filter(l => l.display);
+      const bodyLines = yupLines.filter(l => !l.display);
+      const orderedBody = (L && L.orderByColumns) ? L.orderByColumns(bodyLines, p.width)
+        : bodyLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const ordered = orderedBody.slice();
+      dispLines.sort((a, b) => b.y - a.y);
+      for (const d of dispLines) {
+        let idx = orderedBody.length;
+        for (let i = 0; i < orderedBody.length; i++) {
+          if (orderedBody[i].y < d.y) { idx = i; break; }
+        }
+        ordered.splice(idx, 0, d);
+      }
       const lines = ordered;
 
       const blocks = [];
@@ -7980,6 +8027,15 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           cur = null;
         }
         if (cur) {
+          /* 小标签行（EDITED BY / *CORRESPONDENCE / CITATION…）自成一块，
+           * 不与上下行合并：合并会把"美国埃默里大学 *通讯作者 Miaomiao Wan"
+           * 煮成一锅（真实故障：Frontiers 首页侧栏标签粘到下一行）。 */
+          const labelLike = (t) => {
+            const s = String(t || '').trim();
+            if (s.length < 2 || s.length > 28) return false;
+            if (/^\*?[A-Z][A-Z\s:&()/\-']+$/.test(s)) return true;
+            return false;
+          };
           const sameIndent = Math.abs(l.x - cur.x) <= 6;
           /* 首行缩进：后续行比首行更靠左、且首行已经排到接近右边界，
              说明它们属于同一段（期刊首行缩进 1~2 个字）。
@@ -7987,7 +8043,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           const indentBack = (l.x < cur.x) && (cur.x - l.x) <= Math.max(12, cur.size * 2.6) &&
             (cur.x1 >= cur.maxRight - Math.max(6, cur.size * 2.2));
           const closeY = (l.top - cur.yEnd) < Math.max(3.2, l.size * 1.15);
-          if (closeY && (sameIndent || indentBack)) {
+          if (labelLike(cur.text) || labelLike(l.text)) {
+            blocks.push(cur);
+            cur = null;
+          } else if (closeY && (sameIndent || indentBack)) {
             const prev = cur.text;
             const next = l.text;
             const needSpace = /[A-Za-z0-9]$/.test(prev) && /^[A-Za-z0-9(]/.test(next);
@@ -7998,8 +8057,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
             /* 合并后块左边界取更靠左的那个（正文左边界） */
             if (l.x < cur.x) cur.x = l.x;
             continue;
+          } else {
+            blocks.push(cur);
           }
-          blocks.push(cur);
         }
         cur = {
           x: Math.round(l.x * 10) / 10,
@@ -9868,7 +9928,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.36';
+  const VERSION = '2.9.37';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
