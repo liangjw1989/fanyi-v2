@@ -150,6 +150,12 @@
           }
           continue;
         }
+        /* 整行人名（引文署名、作者行）：不产块，底图英文原名原样保留
+         * （此前只挡 segs 分格，普通行漏挡，引文署名仍发引擎还引发并段）。 */
+        if (isNameList(l.text)) {
+          if (cur) { blocks.push(cur); cur = null; }
+          continue;
+        }
         /* 参考文献：新条目开始 → 关掉当前块（含正在合并的参考文献块） */
         if (refEntryStart(l.text)) {
           if (cur) { blocks.push(cur); cur = null; }

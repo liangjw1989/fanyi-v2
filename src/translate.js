@@ -432,7 +432,16 @@
     }
 
     /* ---- 2) 按保护后的长度分批 ---- */
-    const batches = core.buildBatches(todo.map(u => ({ text: u.payload, ref: u })), opts.maxChars || 4000);
+    let batches = core.buildBatches(todo.map(u => ({ text: u.payload, ref: u })), opts.maxChars || 4000);
+    /* perSegment：一块一请求（引擎物理上不可能把相邻两行的译文并进一段——
+     * 真实故障：Frontiers 首页"单位行 + 引文署名"被并成
+     * "1中国武汉…，Wu K, Wan M, …"，我的合并检测只认"译文里包含另一段原文"，
+     * 译文里含的是另一段"译文"就抓不到）。慢，但逐行最稳。 */
+    if (opts.perSegment) {
+      const singles = [];
+      for (const b of batches) for (const it of b.items) singles.push({ items: [it] });
+      batches = singles;
+    }
 
     const system = buildSystemPrompt(opts.target, opts.mode);
     let engine = opts.engine || 'tencent';
