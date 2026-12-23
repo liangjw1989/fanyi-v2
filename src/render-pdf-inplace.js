@@ -23,16 +23,16 @@
   }
 
   /**
-   * 把每页的"行"合并成"段落块"，并把坐标统一成 **y 轴向下（从页面顶部算）**。
+   * 把每页的"行"合并成"段落块"，并把坐标统一成 **页面 y 轴向下（从页面顶部算）**。
    *
-   * 【坐标系·必读】pdf-extract 产出的行坐标是 **y 轴向上（从页面底部算）**：
-   * pdf.js 的 textContent item 没有 pageHeight 字段，makeItem 走的是
-   * `baseline = tr[5]` 分支，也就是 PDF 原始坐标。
-   * 而 canvas 绘制与 PDF 内容流在这里都按 y 轴向下处理，所以必须转换一次：
-   *     top = 页高 - (y + 字号)
-   * 不转换的后果（真实故障，已用渲染截图确认）：
-   *   · 整页内容上下翻转（页面底部的版权声明跑到顶部）
-   *   · 分块逻辑失效 → 整页被合并成一个巨大块 → 译文全部叠在一起
+   * 【坐标系·必读】pdf-extract 的 pageMeta 行坐标有两种口径：
+   *   yUp=false → 行已经是页面 y 向下坐标（pdf.js 给了 pageHeight 的 PDF），偏移 0；
+   *   yUp=true  → analyzePage 用"内容最高项的 y1"当锚点翻转（layout.js:637），
+   *                行 y 从内容顶算起，不是页面顶！必须加回偏移：
+   *                off = pageHeight - yTop
+   * 真实故障（已用 .dl/pagesprobe.js 的几何数据确认）：
+   *   旧代码把 y 当"页面 y 向上"用 `H - (y+size)` 翻转，结果整页内容上下镜像、
+   *   且因锚点不同整体上移 —— 渲染出来中文全部错位、盖不住原文。
    *
    * 合并条件（保守）：同一起始 x（±6pt）、垂直间距 < 1.15 倍字号。
    * 块有两个用途：① 翻译单元（整段翻译质量远好于逐行）
@@ -42,20 +42,24 @@
     return (pages || []).map(p => {
       const H = p.height || 842;
       const rawLines = (p.lines || []).filter(l => l && l.text && String(l.text).trim());
-      /* 阅读顺序：按"通栏行"切成横带，带内先读完左栏再读右栏。
-       * 直接按 y 排序会把左右双栏逐行交替（真实故障：一个句子的左半句在左栏、
-       * 右半句在右栏，读出来是"只维持了正常范围内的水平，而完整的一"这种断句）。 */
-      const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
-        : (typeof window !== 'undefined' ? window.LingyiLayout : null);
-      const ordered = (L && L.orderByColumns)
-        ? L.orderByColumns(rawLines, p.width)
-        : rawLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
-      const lines = ordered
+      /* 页面偏移：yUp=false 的行本来就是页面坐标；yUp=true 的行是内容锚定坐标 */
+      const off = (p.yUp === false) ? 0 : ((p.yTop > 0) ? (H - p.yTop) : 0);
+      /* 阅读顺序交给 layout.orderByColumns（带 → 先左栏后右栏）。
+       * 它内部按 byTop 排序，约定输入是"y 轴向上（页底算）"，所以先把
+       * 每行归一化成页面 y 向上坐标（yup = H - 页顶 - 字号），排完再用
+       * 回原来的页面 y 向下顶部（_top）。不这样做的话双栏页会左右交替读
+       * （真实故障：一句话左半句在左栏、右半句在右栏）。 */
+      const yupLines = rawLines
         .map(l => {
           const size = l.size || 10;
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
-          return { x: l.x, top: H - (l.y + size), size: size, x1: x1, text: String(l.text).trim() };
+          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim() };
         });
+      const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
+        : (typeof window !== 'undefined' ? window.LingyiLayout : null);
+      const ordered = (L && L.orderByColumns) ? L.orderByColumns(yupLines, p.width)
+        : yupLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const lines = ordered;
 
       const blocks = [];
       let cur = null;

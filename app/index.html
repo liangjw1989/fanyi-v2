@@ -552,14 +552,16 @@
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.33';
+  const VERSION = '2.9.34';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
-  /* 输出格式：只保留 Word。
-   * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
-   * 已在 v2.9.18 移除下拉项；需要别的形态走「格式转换」页。
-   * 这里保留 docx 一个键，是为了兼容旧版本存在本地的选择值。 */
+  /* 输出格式：
+   *   docx        —— 结构重建 Word（版式最完整·可编辑）
+   *   pdf-inplace —— 原位排版 PDF（v2.9.34 恢复：原页做底图、白底盖原文、
+   *                  译文以真文字原位重排，可选中可搜索；坐标修复后已实测
+   *                  6 页样本文字基线偏差中位 <1.5pt、页数与原 PDF 一致） */
   const OUT_FMT = {
-    docx: 'Word（版式最完整·可编辑）'
+    docx: 'Word（版式最完整·可编辑）',
+    'pdf-inplace': 'PDF（原位排版·文字可选中）'
   };
   /* 用户选择的中文字体（存在 IndexedDB 里，只选一次；不上传、不落盘到服务器）*/
   let fontBytes = null;

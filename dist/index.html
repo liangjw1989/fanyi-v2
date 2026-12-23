@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.33
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.34
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -574,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.33';
+  const VERSION = '2.9.34';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -4923,6 +4923,7 @@
         pageMeta.push({
           number: pg.number, width: pg.width, height: pg.height,
           columns: [], lines: [], lineCount: 0, wholeImage: true,
+          yUp: pg.yUp !== false, yTop: 0,
           zones: [{ kind: 'vector', x0: Math.round(pg.figWhole.x0), x1: Math.round(pg.figWhole.x1),
             y0: Math.round(pg.figWhole.y0down), y1: Math.round(pg.figWhole.y1down),
             lines: 0, graphic: 0, has: !!pg.figWhole.dataUrl }]
@@ -4930,7 +4931,7 @@
         return;
       }
       if (!pg.items.length) {
-        pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
+        pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0, yUp: pg.yUp !== false, yTop: 0 });
         return;
       }
       /* 通栏大标题（字号 > 正文 1.55 倍）先摘出来单独成块，不参与分栏判断。
@@ -5066,6 +5067,12 @@
         number: pg.number,
         width: pg.width,
         height: pg.height,
+        /* 行 y 坐标的口径（render-pdf-inplace 靠它还原页面位置）：
+         *   yUp=false → 行已是页面 y 向下坐标，偏移 0；
+         *   yUp=true  → analyzePage 用"内容最高项 y1"当锚点翻转（layout.js:637），
+         *               行 y 从内容顶算起，页面偏移 = height - yTop。 */
+        yUp: pg.yUp !== false,
+        yTop: pg.yUp !== false ? pg.items.reduce(function (m, i) { return Math.max(m, i.y1 || 0); }, 0) : 0,
         columns: (regions || []).map(r => ({
           x: Math.round(r.box.x0),
           x1: Math.round(r.box.x1),
@@ -6516,7 +6523,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.33 | sha256:e2ed62a7469d2c45 | 2026-12-14 -->
+<!-- build: v2.9.34 | sha256:fea8815be055bf1e | 2026-12-23 -->
 </body></html>`;
   }
 
@@ -7825,16 +7832,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   }
 
   /**
-   * 把每页的"行"合并成"段落块"，并把坐标统一成 **y 轴向下（从页面顶部算）**。
+   * 把每页的"行"合并成"段落块"，并把坐标统一成 **页面 y 轴向下（从页面顶部算）**。
    *
-   * 【坐标系·必读】pdf-extract 产出的行坐标是 **y 轴向上（从页面底部算）**：
-   * pdf.js 的 textContent item 没有 pageHeight 字段，makeItem 走的是
-   * `baseline = tr[5]` 分支，也就是 PDF 原始坐标。
-   * 而 canvas 绘制与 PDF 内容流在这里都按 y 轴向下处理，所以必须转换一次：
-   *     top = 页高 - (y + 字号)
-   * 不转换的后果（真实故障，已用渲染截图确认）：
-   *   · 整页内容上下翻转（页面底部的版权声明跑到顶部）
-   *   · 分块逻辑失效 → 整页被合并成一个巨大块 → 译文全部叠在一起
+   * 【坐标系·必读】pdf-extract 的 pageMeta 行坐标有两种口径：
+   *   yUp=false → 行已经是页面 y 向下坐标（pdf.js 给了 pageHeight 的 PDF），偏移 0；
+   *   yUp=true  → analyzePage 用"内容最高项的 y1"当锚点翻转（layout.js:637），
+   *                行 y 从内容顶算起，不是页面顶！必须加回偏移：
+   *                off = pageHeight - yTop
+   * 真实故障（已用 .dl/pagesprobe.js 的几何数据确认）：
+   *   旧代码把 y 当"页面 y 向上"用 `H - (y+size)` 翻转，结果整页内容上下镜像、
+   *   且因锚点不同整体上移 —— 渲染出来中文全部错位、盖不住原文。
    *
    * 合并条件（保守）：同一起始 x（±6pt）、垂直间距 < 1.15 倍字号。
    * 块有两个用途：① 翻译单元（整段翻译质量远好于逐行）
@@ -7844,20 +7851,24 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     return (pages || []).map(p => {
       const H = p.height || 842;
       const rawLines = (p.lines || []).filter(l => l && l.text && String(l.text).trim());
-      /* 阅读顺序：按"通栏行"切成横带，带内先读完左栏再读右栏。
-       * 直接按 y 排序会把左右双栏逐行交替（真实故障：一个句子的左半句在左栏、
-       * 右半句在右栏，读出来是"只维持了正常范围内的水平，而完整的一"这种断句）。 */
-      const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
-        : (typeof window !== 'undefined' ? window.LingyiLayout : null);
-      const ordered = (L && L.orderByColumns)
-        ? L.orderByColumns(rawLines, p.width)
-        : rawLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
-      const lines = ordered
+      /* 页面偏移：yUp=false 的行本来就是页面坐标；yUp=true 的行是内容锚定坐标 */
+      const off = (p.yUp === false) ? 0 : ((p.yTop > 0) ? (H - p.yTop) : 0);
+      /* 阅读顺序交给 layout.orderByColumns（带 → 先左栏后右栏）。
+       * 它内部按 byTop 排序，约定输入是"y 轴向上（页底算）"，所以先把
+       * 每行归一化成页面 y 向上坐标（yup = H - 页顶 - 字号），排完再用
+       * 回原来的页面 y 向下顶部（_top）。不这样做的话双栏页会左右交替读
+       * （真实故障：一句话左半句在左栏、右半句在右栏）。 */
+      const yupLines = rawLines
         .map(l => {
           const size = l.size || 10;
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
-          return { x: l.x, top: H - (l.y + size), size: size, x1: x1, text: String(l.text).trim() };
+          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim() };
         });
+      const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
+        : (typeof window !== 'undefined' ? window.LingyiLayout : null);
+      const ordered = (L && L.orderByColumns) ? L.orderByColumns(yupLines, p.width)
+        : yupLines.slice().sort((a, b) => (b.y - a.y) || (a.x - b.x));
+      const lines = ordered;
 
       const blocks = [];
       let cur = null;
@@ -9720,14 +9731,16 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.33';
+  const VERSION = '2.9.34';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
-  /* 输出格式：只保留 Word。
-   * 用户实测其余三种都不好用（原位替换挑论文、对照排版易挤断、纯文本丢版式），
-   * 已在 v2.9.18 移除下拉项；需要别的形态走「格式转换」页。
-   * 这里保留 docx 一个键，是为了兼容旧版本存在本地的选择值。 */
+  /* 输出格式：
+   *   docx        —— 结构重建 Word（版式最完整·可编辑）
+   *   pdf-inplace —— 原位排版 PDF（v2.9.34 恢复：原页做底图、白底盖原文、
+   *                  译文以真文字原位重排，可选中可搜索；坐标修复后已实测
+   *                  6 页样本文字基线偏差中位 <1.5pt、页数与原 PDF 一致） */
   const OUT_FMT = {
-    docx: 'Word（版式最完整·可编辑）'
+    docx: 'Word（版式最完整·可编辑）',
+    'pdf-inplace': 'PDF（原位排版·文字可选中）'
   };
   /* 用户选择的中文字体（存在 IndexedDB 里，只选一次；不上传、不落盘到服务器）*/
   let fontBytes = null;

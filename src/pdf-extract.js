@@ -1842,6 +1842,7 @@
         pageMeta.push({
           number: pg.number, width: pg.width, height: pg.height,
           columns: [], lines: [], lineCount: 0, wholeImage: true,
+          yUp: pg.yUp !== false, yTop: 0,
           zones: [{ kind: 'vector', x0: Math.round(pg.figWhole.x0), x1: Math.round(pg.figWhole.x1),
             y0: Math.round(pg.figWhole.y0down), y1: Math.round(pg.figWhole.y1down),
             lines: 0, graphic: 0, has: !!pg.figWhole.dataUrl }]
@@ -1849,7 +1850,7 @@
         return;
       }
       if (!pg.items.length) {
-        pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0 });
+        pageMeta.push({ number: pg.number, width: pg.width, height: pg.height, columns: [], lines: [], lineCount: 0, yUp: pg.yUp !== false, yTop: 0 });
         return;
       }
       /* 通栏大标题（字号 > 正文 1.55 倍）先摘出来单独成块，不参与分栏判断。
@@ -1985,6 +1986,12 @@
         number: pg.number,
         width: pg.width,
         height: pg.height,
+        /* 行 y 坐标的口径（render-pdf-inplace 靠它还原页面位置）：
+         *   yUp=false → 行已是页面 y 向下坐标，偏移 0；
+         *   yUp=true  → analyzePage 用"内容最高项 y1"当锚点翻转（layout.js:637），
+         *               行 y 从内容顶算起，页面偏移 = height - yTop。 */
+        yUp: pg.yUp !== false,
+        yTop: pg.yUp !== false ? pg.items.reduce(function (m, i) { return Math.max(m, i.y1 || 0); }, 0) : 0,
         columns: (regions || []).map(r => ({
           x: Math.round(r.box.x0),
           x1: Math.round(r.box.x1),
