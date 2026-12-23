@@ -53,7 +53,7 @@
         .map(l => {
           const size = l.size || 10;
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
-          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim() };
+          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim(), segs: l.segs || null };
         });
       const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
         : (typeof window !== 'undefined' ? window.LingyiLayout : null);
@@ -64,6 +64,30 @@
       const blocks = [];
       let cur = null;
       for (const l of lines) {
+        /* 表格行/多列行：每格一个块，各自翻译并放回原格，保住列对齐。
+         * 纯数字/符号格与基因号格（无连续小写字母、≤12 字符）不产块——
+         * 底图原字保留，省请求、零风险。格矩形横向内缩 1pt，护住竖线。 */
+        if (l.segs && l.segs.length > 1) {
+          if (cur) { blocks.push(cur); cur = null; }
+          const size = l.size;
+          for (const sg of l.segs) {
+            const t = String(sg.t || '').trim();
+            if (!t) continue;
+            if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
+            if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
+            blocks.push({
+              x: Math.round((sg.x + 1) * 10) / 10,
+              y: Math.round(l.top * 10) / 10,
+              yEnd: l.top + size,
+              x1: Math.max(sg.x + 1, sg.x1 - 1),
+              maxRight: Math.max(sg.x + 1, sg.x1 - 1),
+              size: size,
+              text: t,
+              narrow: true
+            });
+          }
+          continue;
+        }
         if (cur) {
           const sameIndent = Math.abs(l.x - cur.x) <= 6;
           /* 首行缩进：后续行比首行更靠左、且首行已经排到接近右边界，
@@ -104,10 +128,11 @@
         height: p.height,
         blocks: blocks.map(b => ({
           x: b.x, y: b.y,
-          w: Math.max(40, b.x1 - b.x),
+          w: b.narrow ? Math.max(5, b.x1 - b.x) : Math.max(40, b.x1 - b.x),
           h: Math.max(b.size * 1.1, b.yEnd - b.y),
           size: b.size,
-          text: b.text
+          text: b.text,
+          narrow: !!b.narrow
         }))
       };
     });
@@ -157,7 +182,7 @@
 
     for (let idx = 0; idx < blocks.length; idx++) {
       const b = blocks[idx];
-      const bw = Math.max(12, b.w || 120);
+      const bw = Math.max(b.narrow ? 4 : 12, b.w || (b.narrow ? 40 : 120));
       const bh = Math.max(4, b.h || (b.size || 10));
       const availBottom = limitFor(b, idx);
       const availH = Math.max(bh, availBottom - b.y);
@@ -177,6 +202,18 @@
       for (let attempt = 0; attempt < 7; attempt++) {
         lines = wrapWithFont(F, font, b.text, size, bw, used);
         const lh = size * 1.16;
+        /* 单行块优先缩字号放一行，绝不折成两行：
+         * 折行会把第二行画到相邻行的空白上（无白底遮挡），
+         * 真实故障：作者名"卡塔日娜·扬科夫斯卡"比原名宽 1~2pt 就折出了孤字。 */
+        if (attempt === 0 && lines.length > 1 && bh <= size * 1.35) {
+          let s = size * 0.92, oneLine = null;
+          while (s >= Math.max(1, (b.size || 10) * 0.55)) {
+            const ls = wrapWithFont(F, font, b.text, s, bw, used);
+            if (ls.length === 1) { oneLine = ls; break; }
+            s *= 0.92;
+          }
+          if (oneLine) { lines = oneLine; size = s; break; }
+        }
         if (lines.length * lh <= availH + lh * 0.35) break;
         const next = size * 0.92;
         if (next < (b.size || 10) * 0.55) { size = next; lines = wrapWithFont(F, font, b.text, size, bw, used); break; }

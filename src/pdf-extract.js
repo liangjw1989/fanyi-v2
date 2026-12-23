@@ -1972,12 +1972,43 @@
         (r.lines || []).forEach(ln => {
           const x0 = (ln.x0 != null) ? ln.x0 : (ln.leftEdge != null ? ln.leftEdge : null);
           const x1 = (ln.x1 != null) ? ln.x1 : (x0 != null ? x0 : null);
+          /* 表格行/多列行：从行内 items 的 x 间隙提取单元格（segs）。
+           * 用途：原位 PDF 路线把每格当独立块翻译并放回原格，保住列对齐。
+           * 判据：间隙 ≥ max(4.5, 0.8×字号) 算新格；≥3 格，或 2 格但最大
+           * 间隙 ≥ max(10, 1.8×字号)。普通正文单词间隙远小于此，不会误拆。 */
+          let segs = null;
+          const lnItems = (ln.items || []).filter(i => i && i.str != null && String(i.str).trim() !== '').slice().sort((a, b) => a.x0 - b.x0);
+          if (lnItems.length > 1) {
+            const size = ln.size || 10;
+            const gapTh = Math.max(4.5, size * 0.8);
+            const cells = [];
+            let cur = null, maxGap = 0;
+            for (const it of lnItems) {
+              if (cur) {
+                const g = it.x0 - cur.x1;
+                if (g > maxGap) maxGap = g;
+                if (g >= gapTh) { cells.push(cur); cur = null; }
+              }
+              if (!cur) cur = { x: it.x0, x1: it.x1, t: String(it.str) };
+              else { if (it.x1 > cur.x1) cur.x1 = it.x1; cur.t += String(it.str); }
+            }
+            if (cur) cells.push(cur);
+            const bigGap = maxGap >= Math.max(10, size * 1.8);
+            if (cells.length >= 3 || (cells.length === 2 && bigGap)) {
+              segs = cells.map(c => ({
+                x: Math.round(c.x * 10) / 10,
+                x1: Math.round(c.x1 * 10) / 10,
+                t: c.t
+              }));
+            }
+          }
           allLines.push({
             x: x0 == null ? null : Math.round(x0 * 10) / 10,
             x1: x1 == null ? null : Math.round(x1 * 10) / 10,
             y: Math.round(((ln.y0 != null ? ln.y0 : (ln.y || 0))) * 10) / 10,
             size: ln.size,
             text: String(ln.text || (ln.items ? ln.items.map(i => i.str).join('') : '')).slice(0, 400),
+            segs: segs,
             region: { x0: Math.round(r.box.x0), x1: Math.round(r.box.x1), spanning: !!r.spanning }
           });
         });

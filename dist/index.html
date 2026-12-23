@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.34
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.35
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -574,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.34';
+  const VERSION = '2.9.35';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -5053,12 +5053,43 @@
         (r.lines || []).forEach(ln => {
           const x0 = (ln.x0 != null) ? ln.x0 : (ln.leftEdge != null ? ln.leftEdge : null);
           const x1 = (ln.x1 != null) ? ln.x1 : (x0 != null ? x0 : null);
+          /* 表格行/多列行：从行内 items 的 x 间隙提取单元格（segs）。
+           * 用途：原位 PDF 路线把每格当独立块翻译并放回原格，保住列对齐。
+           * 判据：间隙 ≥ max(4.5, 0.8×字号) 算新格；≥3 格，或 2 格但最大
+           * 间隙 ≥ max(10, 1.8×字号)。普通正文单词间隙远小于此，不会误拆。 */
+          let segs = null;
+          const lnItems = (ln.items || []).filter(i => i && i.str != null && String(i.str).trim() !== '').slice().sort((a, b) => a.x0 - b.x0);
+          if (lnItems.length > 1) {
+            const size = ln.size || 10;
+            const gapTh = Math.max(4.5, size * 0.8);
+            const cells = [];
+            let cur = null, maxGap = 0;
+            for (const it of lnItems) {
+              if (cur) {
+                const g = it.x0 - cur.x1;
+                if (g > maxGap) maxGap = g;
+                if (g >= gapTh) { cells.push(cur); cur = null; }
+              }
+              if (!cur) cur = { x: it.x0, x1: it.x1, t: String(it.str) };
+              else { if (it.x1 > cur.x1) cur.x1 = it.x1; cur.t += String(it.str); }
+            }
+            if (cur) cells.push(cur);
+            const bigGap = maxGap >= Math.max(10, size * 1.8);
+            if (cells.length >= 3 || (cells.length === 2 && bigGap)) {
+              segs = cells.map(c => ({
+                x: Math.round(c.x * 10) / 10,
+                x1: Math.round(c.x1 * 10) / 10,
+                t: c.t
+              }));
+            }
+          }
           allLines.push({
             x: x0 == null ? null : Math.round(x0 * 10) / 10,
             x1: x1 == null ? null : Math.round(x1 * 10) / 10,
             y: Math.round(((ln.y0 != null ? ln.y0 : (ln.y || 0))) * 10) / 10,
             size: ln.size,
             text: String(ln.text || (ln.items ? ln.items.map(i => i.str).join('') : '')).slice(0, 400),
+            segs: segs,
             region: { x0: Math.round(r.box.x0), x1: Math.round(r.box.x1), spanning: !!r.spanning }
           });
         });
@@ -6523,7 +6554,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.34 | sha256:fea8815be055bf1e | 2026-12-23 -->
+<!-- build: v2.9.35 | sha256:ef78a90ded2e3f92 | 2026-12-23 -->
 </body></html>`;
   }
 
@@ -7862,7 +7893,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         .map(l => {
           const size = l.size || 10;
           const x1 = (l.x1 != null) ? l.x1 : (l.x + Math.max(40, String(l.text).length * size * 0.5));
-          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim() };
+          return { x: l.x, y: H - (off + l.y + size), top: off + l.y, size: size, x1: x1, text: String(l.text).trim(), segs: l.segs || null };
         });
       const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
         : (typeof window !== 'undefined' ? window.LingyiLayout : null);
@@ -7873,6 +7904,30 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       const blocks = [];
       let cur = null;
       for (const l of lines) {
+        /* 表格行/多列行：每格一个块，各自翻译并放回原格，保住列对齐。
+         * 纯数字/符号格与基因号格（无连续小写字母、≤12 字符）不产块——
+         * 底图原字保留，省请求、零风险。格矩形横向内缩 1pt，护住竖线。 */
+        if (l.segs && l.segs.length > 1) {
+          if (cur) { blocks.push(cur); cur = null; }
+          const size = l.size;
+          for (const sg of l.segs) {
+            const t = String(sg.t || '').trim();
+            if (!t) continue;
+            if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
+            if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
+            blocks.push({
+              x: Math.round((sg.x + 1) * 10) / 10,
+              y: Math.round(l.top * 10) / 10,
+              yEnd: l.top + size,
+              x1: Math.max(sg.x + 1, sg.x1 - 1),
+              maxRight: Math.max(sg.x + 1, sg.x1 - 1),
+              size: size,
+              text: t,
+              narrow: true
+            });
+          }
+          continue;
+        }
         if (cur) {
           const sameIndent = Math.abs(l.x - cur.x) <= 6;
           /* 首行缩进：后续行比首行更靠左、且首行已经排到接近右边界，
@@ -7913,10 +7968,11 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         height: p.height,
         blocks: blocks.map(b => ({
           x: b.x, y: b.y,
-          w: Math.max(40, b.x1 - b.x),
+          w: b.narrow ? Math.max(5, b.x1 - b.x) : Math.max(40, b.x1 - b.x),
           h: Math.max(b.size * 1.1, b.yEnd - b.y),
           size: b.size,
-          text: b.text
+          text: b.text,
+          narrow: !!b.narrow
         }))
       };
     });
@@ -7966,7 +8022,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
     for (let idx = 0; idx < blocks.length; idx++) {
       const b = blocks[idx];
-      const bw = Math.max(12, b.w || 120);
+      const bw = Math.max(b.narrow ? 4 : 12, b.w || (b.narrow ? 40 : 120));
       const bh = Math.max(4, b.h || (b.size || 10));
       const availBottom = limitFor(b, idx);
       const availH = Math.max(bh, availBottom - b.y);
@@ -7986,6 +8042,18 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       for (let attempt = 0; attempt < 7; attempt++) {
         lines = wrapWithFont(F, font, b.text, size, bw, used);
         const lh = size * 1.16;
+        /* 单行块优先缩字号放一行，绝不折成两行：
+         * 折行会把第二行画到相邻行的空白上（无白底遮挡），
+         * 真实故障：作者名"卡塔日娜·扬科夫斯卡"比原名宽 1~2pt 就折出了孤字。 */
+        if (attempt === 0 && lines.length > 1 && bh <= size * 1.35) {
+          let s = size * 0.92, oneLine = null;
+          while (s >= Math.max(1, (b.size || 10) * 0.55)) {
+            const ls = wrapWithFont(F, font, b.text, s, bw, used);
+            if (ls.length === 1) { oneLine = ls; break; }
+            s *= 0.92;
+          }
+          if (oneLine) { lines = oneLine; size = s; break; }
+        }
         if (lines.length * lh <= availH + lh * 0.35) break;
         const next = size * 0.92;
         if (next < (b.size || 10) * 0.55) { size = next; lines = wrapWithFont(F, font, b.text, size, bw, used); break; }
@@ -9731,7 +9799,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.34';
+  const VERSION = '2.9.35';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
