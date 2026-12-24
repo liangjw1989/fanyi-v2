@@ -488,9 +488,9 @@
      * 和缩写在跨段时经常断掉。带上上一批最后一段原文与译文作为"仅供参照的
      * 上文"（要求模型不要翻译它），能让段落之间的衔接稳定得多。 */
     let prevContext = '';
-    for (const batch of batches) {
+    async function processBatch(batch) {
       /* 换引擎重跑时，已经翻好的批直接跳过，不重复烧额度 */
-      if (batch.items.every(x => finishedUnits.has(x.ref))) continue;
+      if (batch.items.every(x => finishedUnits.has(x.ref))) return;
       const refs = batch.items.map(x => x.ref);
       /* 这批理应带回的标记（分段标记 + 占位符），用于发现引擎"吃掉"标记 */
       const wantMarkers = batch.items.reduce(
@@ -692,6 +692,23 @@
 
       if (opts.onProgress) opts.onProgress(done, units.length, '已翻译 ' + done + '/' + units.length + ' 段');
       await sleep(opts.delay == null ? 200 : opts.delay);
+    }
+
+    /* perSegment 是一块一请求、批数≈块数：顺序跑太慢（实测 8 页综述需 1 小时+，
+     * 触发 figcheck 的 30 分钟轮询上限）。perSegment 已禁用 prevContext，
+     * 块与块之间没有依赖（applyTranslation 只写自己的块），用 6 并发池跑。 */
+    if (opts.perSegment) {
+      let next = 0;
+      const N = Math.max(1, Math.min(6, batches.length));
+      await Promise.all(Array.from({ length: N }, async () => {
+        while (true) {
+          const b = batches[next++];
+          if (!b) break;
+          await processBatch(b);
+        }
+      }));
+    } else {
+      for (const batch of batches) await processBatch(batch);
     }
 
     /* 这一轮该翻的段落一段都没翻出来 → 判定"该引擎不可用"，

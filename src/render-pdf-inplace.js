@@ -116,12 +116,14 @@
        * 逗号分隔的词条、每条都是"名+姓（或首字母）"两词形态、整行无数字。
        * 单词条（Background, Methods 这类标题）不满足两词形态，不会误伤。 */
       const isNameList = (t) => {
-        const s = String(t || '').trim().replace(/[，、]/g, ',');
+        const s = String(t || '').trim().replace(/[，、]/g, ',').replace(/\band\b/gi, ',');
         if (s.length < 12 || s.length > 200) return false;
         if (/\d/.test(s)) return false;
         const parts = s.split(',').map(x => x.trim()).filter(Boolean);
         if (parts.length < 2) return false;
-        const tok = /^[A-ZÀ-Ž][a-z'’-]+(\s+[A-ZÀ-Ž][A-Za-z'’-]*){1,3}$/;
+        /* "E. Li" 这类首字母缩写名（真实故障：引文署名 "E. Li, Ying Li, …"
+         * 因句点不匹配旧正则而漏判，整行发给引擎被翻成中文并重排）。 */
+        const tok = /^[A-ZÀ-Ž](?:[a-z'’-]+|\.)(\s+[A-ZÀ-Ž][A-Za-z'’-]*){0,3}$/;
         return parts.every(x => tok.test(x));
       };
       /* 元数据行不翻译（底图原样保留）：① "*名字"这类通讯作者星标行
@@ -164,6 +166,13 @@
         /* 整行人名（引文署名、作者行）：不产块，底图英文原名原样保留
          * （此前只挡 segs 分格，普通行漏挡，引文署名仍发引擎还引发并段）。 */
         if (isNameList(l.text) || isMetaline(l.text)) {
+          if (cur) { blocks.push(cur); cur = null; }
+          continue;
+        }
+        /* 纯符号行（真实故障：通讯作者的星号 "*" 独立成行，普通行分支
+         * 没有符号过滤，引擎把 "*" 翻成 "*通讯作者" 还把名字丢了）。
+         * 正在合并参考文献时不跳过（条目续行可能是 "2023;12:1-5." 形态）。 */
+        if (!(cur && cur.ref) && /^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(String(l.text).trim())) {
           if (cur) { blocks.push(cur); cur = null; }
           continue;
         }
