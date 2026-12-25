@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.41
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.42
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -574,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.41';
+  const VERSION = '2.9.42';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -1550,8 +1550,12 @@
         if (cutAt == null) { out.push(ln); continue; }
         if (dbgCut) console.warn('CUT size=' + sizeRef + ' med=' + medSize + ' bodyLeft=' + bodyLeft + ' "' +
           items.slice(0, cutAt).map(function (i) { return i.str || i.t || ''; }).join('').slice(0, 26) + '"');
-        out.push(finishLine(items.slice(0, cutAt), ln.size));
-        out.push(finishLine(items.slice(cutAt), ln.size));
+        /* 切开的两段各自按自己的 items 重算字号：跨栏并行的行里
+         * 正文段（9pt）与标题（13.5pt）同基线，沿用整行字号会让
+         * 正文段被放大两档再被适配压回两档（真实故障：azo 第 2 页
+         * 左栏 12.4、右栏 11.4，字号不统一）。 */
+        out.push(finishLine(items.slice(0, cutAt), null));
+        out.push(finishLine(items.slice(cutAt), null));
         cuts++;
       }
       /* 拆完可能顺序乱，重新按 y 排（同行按 x 排）*/
@@ -2355,12 +2359,19 @@
       const piece = (picks) => {
         const px0 = Math.min.apply(null, picks.map(i => i.x0));
         const px1 = Math.max.apply(null, picks.map(i => i.x1));
+        /* 拆出的左右两段各自按自己的 items 重算字号（67 分位）：
+         * 并行的跨栏行里左段是 13.5pt 标题、右段是 9pt 正文（或反之），
+         * 沿用整行字号会让正文段被放大两档再被适配压回两档
+         * （真实故障：azo 第 2 页左栏 12.4、右栏 11.4，字号不统一）。 */
+        const psz = picks.slice().map(function (x) {
+          return x.size || Math.max(0.5, (x.y1 != null ? x.y1 : 0) - (x.y0 != null ? x.y0 : 0));
+        }).sort(function (a, b) { return b - a; })[Math.floor(picks.length / 3)] || e.size;
         const ref = {
-          items: picks, x0: px0, x1: px1, size: e.size,
+          items: picks, x0: px0, x1: px1, size: psz,
           y0: (line.y0 != null ? line.y0 : e.y), y1: (line.y1 != null ? line.y1 : e.y),
           cy: (line.cy != null ? line.cy : e.y), gaps: []
         };
-        return { ref: ref, x: px0, x1: px1, y: e.y, size: e.size };
+        return { ref: ref, x: px0, x1: px1, y: e.y, size: psz };
       };
       return [piece(Ls), piece(Rs)];
     };
@@ -5105,17 +5116,31 @@
                 }
                 if (cut) { cells.push(cur); cur = null; }
               }
-              if (!cur) cur = { x: it.x0, x1: it.x1, t: String(it.str) };
+              if (!cur) cur = { x: it.x0, x1: it.x1, t: String(it.str), items: [] };
               else { if (it.x1 > cur.x1) cur.x1 = it.x1; cur.t += String(it.str); }
+              cur.items.push(it);
             }
             if (cur) cells.push(cur);
             const bigGap = maxGap >= Math.max(10, size * 1.8);
             if (forced > 0 || cells.length >= 3 || (cells.length === 2 && bigGap)) {
-              segs = cells.map(c => ({
-                x: Math.round(c.x * 10) / 10,
-                x1: Math.round(c.x1 * 10) / 10,
-                t: c.t
-              }));
+              segs = cells.map(c => {
+                /* 每格字号取格内 items 的众数：跨栏并行的行里，正文格是 9pt、
+                 * 标题格是 13.5pt，整行取 13.5 会把正文格放大两档再被适配
+                 * 压回两档（真实故障：azo 第 2 页左栏 12.4、右栏 11.4）。 */
+                const sc = {};
+                for (const it of c.items) {
+                  const k = Math.round((it.size || size) * 2) / 2;
+                  sc[k] = (sc[k] || 0) + 1;
+                }
+                let csz = size, bc = 0;
+                for (const k in sc) if (sc[k] > bc) { bc = sc[k]; csz = parseFloat(k); }
+                return {
+                  x: Math.round(c.x * 10) / 10,
+                  x1: Math.round(c.x1 * 10) / 10,
+                  size: csz,
+                  t: c.t
+                };
+              });
             }
           }
           allLines.push({
@@ -5127,6 +5152,15 @@
             segs: segs,
             region: { x0: Math.round(r.box.x0), x1: Math.round(r.box.x1), spanning: !!r.spanning }
           });
+          if (typeof process !== 'undefined' && process.env.LITEMDBG && (ln.items || []).length &&
+            String(ln.text || ln.items.map(i => i.str).join('') || '').indexOf(process.env.LITEMDBG) >= 0) {
+            const hh = {};
+            for (const it of ln.items) {
+              const k = Math.round((it.size || (it.y1 - it.y0)) * 10) / 10;
+              hh[k] = (hh[k] || 0) + 1;
+            }
+            console.warn('[LITEM] size=' + ln.size + ' hist=' + JSON.stringify(hh) + ' "' + String(ln.text).slice(0, 40) + '"');
+          }
         });
       });
       pageMeta.push({
@@ -6596,7 +6630,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.41 | sha256:0dd012d55147934e | 2026-12-25 -->
+<!-- build: v2.9.42 | sha256:07e7770cd7b282a1 | 2026-12-25 -->
 </body></html>`;
   }
 
@@ -7962,14 +7996,20 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
        * 几何是原始方向：yUp 页锚点取 max(p.yTop, 各行 yTopRaw) 还原页面位置。 */
       const dispRows = (p.display || []).filter(d => d && d.txt && String(d.txt).trim());
       if (dispRows.length) {
-        const anchor = (p.yUp === false) ? 0
-          : Math.max(p.yTop || 0, Math.max.apply(null, dispRows.map(d => d.yTopRaw || 0)));
+        /* 大字号行（标题）的原始几何带 yTopRaw/yBotRaw。转换到页面 y-down 时
+         * 必须加 off（与正文行一致）：top = off + (yTop - yTopRaw)。
+         * 旧代码用 max(yTop, yTopRaw) 当锚点，标题顶被算成 0 —— 画到页面
+         * 最顶端，原文英文标题原样露出（真实故障：azo 首页标题画在 y=11pt）。 */
+        const offD = (p.yUp === false) ? 0 : ((p.yTop > 0) ? (H - p.yTop) : 0);
         for (const d of dispRows) {
-          const top = (p.yUp === false) ? d.yTopRaw : (anchor - d.yTopRaw);
+          const top = (p.yUp === false) ? (d.yTopRaw || 0) : ((p.yTop || 0) - (d.yTopRaw || 0)) + offD;
+          const bot = (p.yUp === false) ? (d.yBotRaw || top + (d.size || 14))
+            : ((p.yTop || 0) - (d.yBotRaw || 0)) + offD;
           const size = d.size || 14;
           const x = (d.x0 != null) ? d.x0 : 56;
           const x1 = (d.x1 != null) ? d.x1 : (x + Math.max(80, String(d.txt).length * size * 0.5));
-          yupLines.push({ x: x, y: H - (top + size), top: top, size: size, x1: x1, text: String(d.txt).trim(), segs: null, display: true });
+          yupLines.push({ x: x, y: H - (top + size), top: top, size: size, x1: x1,
+            yEnd: Math.max(bot, top + size), text: String(d.txt).trim(), segs: null, display: true });
         }
       }
       const L = (typeof LingyiLayout !== 'undefined') ? LingyiLayout
@@ -8024,7 +8064,6 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
          * 底图原字保留，省请求、零风险。格矩形横向内缩 1pt，护住竖线。 */
         if (l.segs && l.segs.length > 1) {
           if (cur) { blocks.push(cur); cur = null; }
-          const size = l.size;
           for (const sg of l.segs) {
             const t = String(sg.t || '').trim();
             if (!t) continue;
@@ -8032,6 +8071,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
             if (isMetaline(t)) continue;
             if (/^[\d\s.,;:()%+\-=±×*\/<>°]+$/.test(t)) continue;
             if (/^[A-Za-z0-9][A-Za-z0-9\-. ]*$/.test(t) && !/[a-z]{2,}/.test(t) && t.length <= 12) continue;
+            /* 格字号优先用格内众数（跨栏并行行：正文格 9 / 标题格 13.5），
+             * 否则整行 13.5 会把正文格放大，左右两栏字号不一致。 */
+            const size = (sg.size != null) ? sg.size : l.size;
             blocks.push({
               x: Math.round((sg.x + 1) * 10) / 10,
               y: Math.round(l.top * 10) / 10,
@@ -8129,7 +8171,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
         cur = {
           x: Math.round(l.x * 10) / 10,
           y: Math.round(l.top * 10) / 10,
-          yEnd: l.top + l.size,
+          yEnd: (l.yEnd != null) ? l.yEnd : (l.top + l.size),
           x1: l.x1,
           maxRight: l.x1,
           size: l.size,
@@ -8162,7 +8204,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           w: b.narrow ? Math.max(5, b.x1 - b.x) : Math.max(40, b.x1 - b.x),
           h: Math.max(b.size * 1.1, b.yEnd - b.y),
           size: b.size,
-          text: b.text,
+          text: String(b.text || '').replace(/(^|[^\p{L}])ß(?=\s*\d)/gu, '$1©'),
           narrow: !!b.narrow
         }))
       };
@@ -8212,13 +8254,15 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     };
 
     /* 版面统一字号（对标 WPS：同页正文一个字号）。
-     * 真实故障：源 PDF 各行的字体大小有 8.5/9/9.5 的抖动，逐块按源字号画
-     * 再加窄格各自缩字，导致左右两栏字号肉眼不一致。
-     * 正文范围取 7–10.5pt 的众数；标题(>10.5)、图注/标签(<7)、表格窄格保持自身字号。 */
+     * 真实故障：源 PDF 各行的字体大小有 8.5/9/9.5 或 11.4/12.4 的抖动，
+     * 逐块按源字号画再加窄格各自缩字，导致左右两栏字号肉眼不一致。
+     * 众数范围放宽到 6.5–16（Frontiers 正文是 12pt 级，旧窗口 7–10.5 会漏），
+     * 归一条件取众数的 ±10%；且该字号值全页出现 ≥3 次才归一——
+     * 只有一两处的标题（13.5）不会被拉到正文档，保住层级。 */
     const sizeCount = {};
     for (const b of blocks) {
       if (b.narrow) continue;
-      if (b.size >= 7 && b.size <= 10.5) {
+      if (b.size >= 6.5 && b.size <= 16) {
         const k = Math.round(b.size * 2) / 2;
         sizeCount[k] = (sizeCount[k] || 0) + 1;
       }
@@ -8228,6 +8272,9 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     for (const k in sizeCount) {
       if (sizeCount[k] > bestCount) { bestCount = sizeCount[k]; bodyNorm = parseFloat(k); }
     }
+    const bucketOf = (s) => Math.round(s * 2) / 2;
+    const inBodyRange = (s) => bodyNorm != null && s >= bodyNorm * 0.9 && s <= bodyNorm * 1.1
+      && (sizeCount[bucketOf(s)] || 0) >= 3;
 
     for (let idx = 0; idx < blocks.length; idx++) {
       const b = blocks[idx];
@@ -8246,7 +8293,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       });
 
       /* 字号自适应：先利用下方空白，仍放不下再缩（不小于原字号 55%）*/
-      const normBase = (bodyNorm && b.size >= 7 && b.size <= 10.5) ? bodyNorm : (b.size || 10);
+      const normBase = inBodyRange(b.size) ? bodyNorm : (b.size || 10);
       let size = Math.max(1, normBase);
       let lines = null;
       for (let attempt = 0; attempt < 7; attempt++) {
@@ -8275,7 +8322,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
        * 多行时把行距拉大到填满块高（上限 1.8 倍字号），且保证最后一行的
        * 基线不越过下一个同列块（宁可留白，不可压字）。 */
       let lh = size * 1.16;
-      if (lines.length >= 2 && lines.length * lh < bh * 0.9) {
+      if (size <= 12.5 && lines.length >= 2 && lines.length * lh < bh * 0.9) {
         const maxLh = (availBottom - 4 - (b.y + size)) / Math.max(1, lines.length - 1);
         const fillLh = Math.min(size * 1.8, bh / lines.length);
         if (maxLh >= size * 1.16) lh = Math.max(lh, Math.min(fillLh, maxLh));
@@ -10091,7 +10138,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.41';
+  const VERSION = '2.9.42';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
