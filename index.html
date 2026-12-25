@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.42
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.43
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -574,7 +574,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.42';
+  const VERSION = '2.9.43';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -6630,7 +6630,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.42 | sha256:07e7770cd7b282a1 | 2026-12-25 -->
+<!-- build: v2.9.43 | sha256:10a93d997801ccf1 | 2026-12-25 -->
 </body></html>`;
   }
 
@@ -9417,6 +9417,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       rules.push('7. 若片段是参考文献条目（以作者名+逗号开头）：作者姓名保留英文原文（含缩写），' +
         '标题、期刊名、年份、卷期、页码等其余内容全部译成中文。期刊缩写也要译出中文全称（如 Fertil Steril 译"生育与不育"、' +
         'Hum Reprod 译"人类生殖"、Am J Obstet Gynecol 译"美国妇产科杂志"），不要保留英文缩写，也不要音译作者名。');
+      rules.push('8. 译文必须是地道、通顺的中文学术书面语：按中文表达习惯调整语序，不要逐字直译，' +
+        '不要保留英文的被动/从句式生硬结构；术语使用中国医学界通用译名（如 hypergonadotropic hypogonadism 译"高促性腺激素性性腺功能减退"）。');
+      rules.push('9. 通用缩写（如 POF、ICSI、IVF、DNA、MRI）保留英文大写缩写，不翻译、不造中文缩写；' +
+        '机构与医院名使用通行译法或规范音译，同一篇内保持一致。');
     }
     return rules.join('\n');
   }
@@ -9802,7 +9806,23 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
      * 和缩写在跨段时经常断掉。带上上一批最后一段原文与译文作为"仅供参照的
      * 上文"（要求模型不要翻译它），能让段落之间的衔接稳定得多。 */
     let prevContext = '';
-    async function processBatch(batch) {
+    /* 两个串的最长公共子串长度（简版，片段都 ≤ 600 字符，够用） */
+    function lcsLen(a, b) {
+      if (!a || !b) return 0;
+      let best = 0;
+      const prev = new Array(b.length + 1).fill(0);
+      for (let i = 1; i <= a.length; i++) {
+        let diag = 0;
+        for (let j = 1; j <= b.length; j++) {
+          const tmp = prev[j];
+          prev[j] = (a[i - 1] === b[j - 1]) ? diag + 1 : 0;
+          if (prev[j] > best) best = prev[j];
+          diag = tmp;
+        }
+      }
+      return best;
+    }
+    async function processBatch(batch, ctx) {
       /* 换引擎重跑时，已经翻好的批直接跳过，不重复烧额度 */
       if (batch.items.every(x => finishedUnits.has(x.ref))) return;
       const refs = batch.items.map(x => x.ref);
@@ -9816,12 +9836,27 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
        * 反复重试只会白等，所以默认只重试 1 次。 */
       const retries = reliable ? (opts.retries == null ? 1 : opts.retries) : 0;
       let lostMarkers = false;
+      /* perSegment + contextEnabled：把紧邻片段的原文/译文作上下文带进系统提示，
+       * 解决"一块一请求"导致的片段间指代断裂、术语漂移、语气不连贯。 */
+      const useCtx = !!(ctx && opts.contextEnabled && batch.items.length === 1);
+      let ctxSys = system;
+      if (useCtx) {
+        const parts = [];
+        if (ctx.prevSrc) parts.push('上文原文：' + ctx.prevSrc);
+        if (ctx.prevDst) parts.push('上文译文：' + ctx.prevDst);
+        if (ctx.nextSrc) parts.push('下文原文（仅参考）：' + ctx.nextSrc);
+        if (parts.length) {
+          ctxSys = system +
+            '\n\n【上下文参照】以下是同一篇文献中与本片段紧邻的内容，仅用于保持术语、指代和语气一致。' +
+            '它们不是你的翻译任务：不要翻译、不要重复、不要把其中任何内容写进输出。\n' + parts.join('\n');
+        }
+      }
 
       while (reliable && attempt <= retries && !payloads) {
         try {
-          const sys = prevContext
+          const sys = useCtx ? ctxSys : (prevContext
             ? system + '\n\n【上文参照】以下是紧邻本批之前的内容，仅用于保持术语、指代和语气一致，不要翻译：\n' + prevContext
-            : system;
+            : system);
           const raw = await callOnce({
             apiUrl: opts.apiUrl, text: batch.text, target: opts.target,
             engine: engine, system: sys, fetchImpl: opts.fetchImpl
@@ -9866,6 +9901,35 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       } else if (payloads) {
         consecutiveLoss = 0;
         if (ENGINE_MARKER_RELIABLE[relKey] === undefined) ENGINE_MARKER_RELIABLE[relKey] = true;
+      }
+
+      /* 上下文抄袭防护：带上文后，模型偶尔会把"上文译文"整段抄进本片段输出
+       * （真实故障：原位 PDF 版权行译文 = 前一段译文 + 版权译文）。
+       * 检测：译文与上文译文尾部有 ≥24 字公共子串 → 作废，无上下文重试一次；
+       * 重试仍抄袭则放弃本批结果，走下面的逐段兜底（无上下文，最稳）。 */
+      if (useCtx && payloads && payloads[0] != null && payloads[0] !== '' && ctx.prevDst) {
+        const p0 = stripSegMarkers(payloads[0]);
+        const tail = String(ctx.prevDst).slice(-80);
+        if (tail.length >= 24 && lcsLen(p0, tail) >= 24) {
+          let retried = false;
+          try {
+            const raw2 = await callOnce({
+              apiUrl: opts.apiUrl, text: batch.text, target: opts.target,
+              engine: engine, system: system, fetchImpl: opts.fetchImpl
+            });
+            stat.calls++;
+            if (wantMarkers > 0 && listMarkers(raw2).length < wantMarkers) {
+              throw new Error('重试丢标记');
+            }
+            const parsed2 = core.parseSegments(raw2, 1);
+            const p2 = parsed2[0] == null ? null : stripSegMarkers(parsed2[0]);
+            if (p2 != null && p2 !== '' && lcsLen(p2, tail) < 24) {
+              payloads = [p2];
+              retried = true;
+            }
+          } catch (e) { /* 忽略，走兜底 */ }
+          if (!retried) payloads = null;
+        }
       }
 
       let fromFallback = false;
@@ -10001,6 +10065,13 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
           stat.tmSaved++;
           stat.translated++; done++;
           finishedUnits.add(u);
+          /* 上下文链：把本段已采纳的原文+译文记录给调用方，下一段带上文用 */
+          if (ctx && ctx.acc) {
+            ctx.acc.val = {
+              src: String(u.original || u.text || '').slice(-260),
+              dst: String(stripSegMarkers(text)).slice(-260)
+            };
+          }
         }
       }
 
@@ -10010,17 +10081,36 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
 
     /* perSegment 是一块一请求、批数≈块数：顺序跑太慢（实测 8 页综述需 1 小时+，
      * 触发 figcheck 的 30 分钟轮询上限）。perSegment 已禁用 prevContext，
-     * 块与块之间没有依赖（applyTranslation 只写自己的块），用 6 并发池跑。 */
+     * 块与块之间没有依赖（applyTranslation 只写自己的块），用 6 并发池跑。
+     * 例外：opts.contextEnabled 时上下文链要求严格顺序（上文译文必须已成
+     * 事实），此时串行跑——质量优先，速度换通顺度。 */
     if (opts.perSegment) {
-      let next = 0;
-      const N = Math.max(1, Math.min(6, batches.length));
-      await Promise.all(Array.from({ length: N }, async () => {
-        while (true) {
-          const b = batches[next++];
-          if (!b) break;
-          await processBatch(b);
+      if (opts.contextEnabled) {
+        const acc = { val: null };
+        for (let i = 0; i < batches.length; i++) {
+          const nxt = batches[i + 1];
+          const nxtSrc = nxt && nxt.items[0]
+            ? String(nxt.items[0].ref.payload || nxt.items[0].ref.text || '').slice(0, 240)
+            : '';
+          const ctx = {
+            acc: acc,
+            prevSrc: acc.val ? acc.val.src : '',
+            prevDst: acc.val ? acc.val.dst : '',
+            nextSrc: nxtSrc
+          };
+          await processBatch(batches[i], ctx);
         }
-      }));
+      } else {
+        let next = 0;
+        const N = Math.max(1, Math.min(6, batches.length));
+        await Promise.all(Array.from({ length: N }, async () => {
+          while (true) {
+            const b = batches[next++];
+            if (!b) break;
+            await processBatch(b);
+          }
+        }));
+      }
     } else {
       for (const batch of batches) await processBatch(batch);
     }
@@ -10138,7 +10228,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.42';
+  const VERSION = '2.9.43';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
@@ -11018,9 +11108,12 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
          * 两块的译文串到一块（真实故障：侧栏版权行与正文行并成一句、作者名
          * 重排；单位行+引文署名被并成"1中国武汉…，Wu K, Wan M, …"）。
          * 合并检测只认"译文里包含另一段的原文"，译文里含另一段"译文"抓不到，
-         * 所以干脆一块一请求：perSegment 让引擎物理上不可能跨行串译。 */
+         * 所以干脆一块一请求：perSegment 让引擎物理上不可能跨行串译。
+         * contextEnabled：DeepSeek 时把相邻块的原文/译文作为上下文带上
+         * （串行执行），解决逐块翻译的指代断裂与语气不连贯——质量优先。 */
         maxChars: 220,
         perSegment: true,
+        contextEnabled: f.engine === 'deepseek',
         onProgress: (done, total, msg) => {
           f.progress = 30 + Math.round(done / Math.max(1, total) * 50);
           f.message = msg;

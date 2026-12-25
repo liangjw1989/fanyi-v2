@@ -552,7 +552,7 @@
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.41';
+  const VERSION = '2.9.43';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
@@ -1432,9 +1432,12 @@
          * 两块的译文串到一块（真实故障：侧栏版权行与正文行并成一句、作者名
          * 重排；单位行+引文署名被并成"1中国武汉…，Wu K, Wan M, …"）。
          * 合并检测只认"译文里包含另一段的原文"，译文里含另一段"译文"抓不到，
-         * 所以干脆一块一请求：perSegment 让引擎物理上不可能跨行串译。 */
+         * 所以干脆一块一请求：perSegment 让引擎物理上不可能跨行串译。
+         * contextEnabled：DeepSeek 时把相邻块的原文/译文作为上下文带上
+         * （串行执行），解决逐块翻译的指代断裂与语气不连贯——质量优先。 */
         maxChars: 220,
         perSegment: true,
+        contextEnabled: f.engine === 'deepseek',
         onProgress: (done, total, msg) => {
           f.progress = 30 + Math.round(done / Math.max(1, total) * 50);
           f.message = msg;
