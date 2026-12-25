@@ -329,6 +329,24 @@
       return Math.max(b.y + (b.size || 10), limit);
     };
 
+    /* 版面统一字号（对标 WPS：同页正文一个字号）。
+     * 真实故障：源 PDF 各行的字体大小有 8.5/9/9.5 的抖动，逐块按源字号画
+     * 再加窄格各自缩字，导致左右两栏字号肉眼不一致。
+     * 正文范围取 7–10.5pt 的众数；标题(>10.5)、图注/标签(<7)、表格窄格保持自身字号。 */
+    const sizeCount = {};
+    for (const b of blocks) {
+      if (b.narrow) continue;
+      if (b.size >= 7 && b.size <= 10.5) {
+        const k = Math.round(b.size * 2) / 2;
+        sizeCount[k] = (sizeCount[k] || 0) + 1;
+      }
+    }
+    let bodyNorm = null;
+    let bestCount = 0;
+    for (const k in sizeCount) {
+      if (sizeCount[k] > bestCount) { bestCount = sizeCount[k]; bodyNorm = parseFloat(k); }
+    }
+
     for (let idx = 0; idx < blocks.length; idx++) {
       const b = blocks[idx];
       const bw = Math.max(b.narrow ? 4 : 12, b.w || (b.narrow ? 40 : 120));
@@ -346,7 +364,8 @@
       });
 
       /* 字号自适应：先利用下方空白，仍放不下再缩（不小于原字号 55%）*/
-      let size = Math.max(1, b.size || 10);
+      const normBase = (bodyNorm && b.size >= 7 && b.size <= 10.5) ? bodyNorm : (b.size || 10);
+      let size = Math.max(1, normBase);
       let lines = null;
       for (let attempt = 0; attempt < 7; attempt++) {
         lines = wrapWithFont(F, font, b.text, size, bw, used);
@@ -368,7 +387,17 @@
         if (next < (b.size || 10) * 0.55) { size = next; lines = wrapWithFont(F, font, b.text, size, bw, used); break; }
         size = next;
       }
-      const lh = size * 1.16;
+      /* 行距填充（对标 WPS：段落占满原文高度，不留大片空白）。
+       * 真实故障：段落合并块的白底按原文高度盖掉整段，但译文行数更少、
+       * 按固定 1.16 行距挤在块顶，底部留白一大片，看起来"段间距很大"。
+       * 多行时把行距拉大到填满块高（上限 1.8 倍字号），且保证最后一行的
+       * 基线不越过下一个同列块（宁可留白，不可压字）。 */
+      let lh = size * 1.16;
+      if (lines.length >= 2 && lines.length * lh < bh * 0.9) {
+        const maxLh = (availBottom - 4 - (b.y + size)) / Math.max(1, lines.length - 1);
+        const fillLh = Math.min(size * 1.8, bh / lines.length);
+        if (maxLh >= size * 1.16) lh = Math.max(lh, Math.min(fillLh, maxLh));
+      }
       let baseline = pageH - b.y - size * 0.92;
       let drawn = 0;
       for (const ln of lines) {
