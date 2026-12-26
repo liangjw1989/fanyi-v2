@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.44
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.45
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -576,7 +576,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.44';
+  const VERSION = '2.9.45';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -6632,7 +6632,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.44 | sha256:3776ccdeeeb2baae | 2026-12-26 -->
+<!-- build: v2.9.45 | sha256:44ad98cb335c0485 | 2026-12-26 -->
 </body></html>`;
   }
 
@@ -10230,7 +10230,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.44';
+  const VERSION = '2.9.45';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
@@ -10243,6 +10243,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
   };
   /* 用户选择的中文字体（存在 IndexedDB 里，只选一次；不上传、不落盘到服务器）*/
   let fontBytes = null;
+  let builtinFontPromise = null;
   let fontName = '';
 
   /* ---- 中文字体持久化（IndexedDB）----
@@ -10301,6 +10302,47 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       (len / 1024 / 1024).toFixed(1) + ' MB' + glyphs + '）已就绪，可重复使用';
   }
 
+  /** 加载内置中文字体（共享同一个下载，显示进度；成功返回 true） */
+  function loadBuiltinFont() {
+    if (builtinFontPromise) return builtinFontPromise;
+    builtinFontPromise = (async () => {
+      const st = document.getElementById('fontStatus');
+      const show = (txt, color) => {
+        if (st) { st.innerHTML = txt; st.style.color = color || ''; st.style.opacity = '1'; }
+      };
+      show('🔤 内置中文字体下载中…（首次使用，约 7.5 MB）', '#d97706');
+      for (const p of ['fonts/NotoSansSC-Subset.ttf', './fonts/NotoSansSC-Subset.ttf']) {
+        try {
+          const r = await fetch(p);
+          if (!r.ok) continue;
+          const total = Number(r.headers.get('Content-Length')) || 7550416;
+          if (r.body && r.body.getReader) {
+            const reader = r.body.getReader();
+            const chunks = []; let got = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value); got += value.length;
+              show('🔤 内置中文字体下载中 ' + Math.min(100, Math.round(got * 100 / total)) + '%（首次使用，之后离线也能用）', '#d97706');
+            }
+            const buf = new Uint8Array(got);
+            let off = 0; for (const c of chunks) { buf.set(c, off); off += c.length; }
+            if (buf.length < 10000) continue;
+            window.LingyiPdfFont.parseTtf(buf, 0);   /* 校验格式 */
+            fontBytes = buf;
+            fontName = '内置字体（Noto Sans SC · 自动加载）';
+            showFontReady(fontName, buf.length);
+            try { await FontStore.put(fontName, buf); } catch (e) { /* 存不下下次再取 */ }
+            return true;
+          }
+        } catch (e) { /* 单条路径失败，尝试下一条 */ }
+      }
+      show('⚠️ 内置字体下载失败（网络问题？）', '#dc2626');
+      return false;
+    })();
+    return builtinFontPromise;
+  }
+
   /** 引导用户去选字体：展开面板 + 滚动过去 + 闪烁提示 */
   function guideToFontPicker() {
     const p = document.getElementById('toolsPanel');
@@ -10310,7 +10352,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     try { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { try { box.scrollIntoView(); } catch (e2) { } }
     const host = document.getElementById('fontStatus');
     if (host) {
-      host.innerHTML = '⚠️ <b>请在这里选择中文字体</b>：点下面的「选择文件」，选 <code>C:\\Windows\\Fonts\\simhei.ttf</code>';
+      host.innerHTML = '⚠️ <b>中文字体未就绪</b>：应用会自动下载内置字体（需联网），稍等片刻；电脑用户也可点「选择文件」选 <code>C:\\Windows\\Fonts\\simhei.ttf</code>';
       host.style.color = '#dc2626';
       host.style.fontWeight = '600';
       let n = 0;
@@ -10781,23 +10823,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       /* 内置字体兜底：手机浏览器读不到系统字体、也拿不到 C:\Windows\Fonts 里的文件。
        * 应用自带 OFL 开源中文字体（Noto Sans SC 子集，含 GBK 全部汉字），
        * 首次使用时自动加载一次并存入 IndexedDB，之后离线也能用 —— 用户无需下载任何字体。 */
-      try {
-        for (const p of ['fonts/NotoSansSC-Subset.ttf', './fonts/NotoSansSC-Subset.ttf']) {
-          const r = await fetch(p);
-          if (!r.ok) continue;
-          const buf = new Uint8Array(await r.arrayBuffer());
-          if (buf.length < 10000) continue;
-          window.LingyiPdfFont.parseTtf(buf, 0);   /* 校验格式 */
-          fontBytes = buf;
-          fontName = '内置字体（Noto Sans SC · 自动加载）';
-          showFontReady(fontName, buf.length);
-          try { await FontStore.put(fontName, buf); } catch (e) { /* 存不下下次再取 */ }
-          return;
-        }
-      } catch (e) {
-        /* 离线首访等极端情况：保持未就绪，用户仍可手动选字体 */
-        fontBytes = null; fontName = '';
-      }
+      await loadBuiltinFont();
     })();
 
     $('optProtectSymbols').addEventListener('change', e => {
@@ -11100,23 +11126,14 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       if (!ov) throw new Error('叠加渲染模块未加载成功，请刷新页面');
       if (isInPlace && !ip) throw new Error('原位替换模块未加载成功，请刷新页面');
       if (isInPlace && !fontBytes) {
-        /* 再抢救一次：内置字体可能刚好加载完（弱网首次打开） */
-        try {
-          for (const p of ['fonts/NotoSansSC-Subset.ttf', './fonts/NotoSansSC-Subset.ttf']) {
-            const r = await fetch(p);
-            if (!r.ok) continue;
-            const buf = new Uint8Array(await r.arrayBuffer());
-            window.LingyiPdfFont.parseTtf(buf, 0);
-            fontBytes = buf; fontName = '内置字体（Noto Sans SC · 自动加载）';
-            showFontReady(fontName, buf.length);
-            try { await FontStore.put(fontName, buf); } catch (e) { }
-            break;
-          }
-        } catch (e) { /* 忽略，走下面的提示 */ }
-      }
-      if (isInPlace && !fontBytes) {
-        guideToFontPicker();          // 展开面板 + 滚动到控件 + 闪烁提示
-        throw new Error('中文字体还没加载完成（通常是首次打开页面还没下载完内置字体）：稍等几秒再试，或点「🔤 中文字体」手动选一份');
+        /* 等内置字体下载完成（共享启动时的同一个下载，面板显示进度，不重复下载） */
+        const p0 = document.getElementById('toolsPanel');
+        if (p0 && p0.style.display === 'none') p0.style.display = 'block';   /* 让用户看到下载进度 */
+        const ok = await loadBuiltinFont();
+        if (!ok) {
+          guideToFontPicker();
+          throw new Error('内置中文字体下载失败（可能网络中断）：请联网后刷新页面重试，或点「🔤 中文字体」手动选一份');
+        }
       }
       const pages = (ir.pages || []).filter(p => (p.lines || []).length);
       if (!pages.length) throw new Error('没有解析到页面文字，无法生成（可能是扫描件）');
