@@ -54,3 +54,4 @@ desktop.ini
 __pycache__/
 *.pyc
 test/samples/dna-forest.pdf
+!fonts/NotoSansSC-Subset.ttf
