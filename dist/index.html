@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <!--
-  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.43
+  灵译 LingYi · 文档翻译与版式还原引擎  v2.9.44
   © 2026 LingYi. All rights reserved.
   许可：个人学习与非商业使用免费；商业使用、二次分发、去标识后再分发均需获得书面授权。
   本文件由 build.js 自动生成（单文件版），请勿手工修改；修改请编辑 app/index.html 与 src/*.js。
@@ -354,10 +354,12 @@
       <hr style="border:0; border-top:1px dashed #e2e8f0; margin:0.8rem 0;">
 
       <!-- 中文字体：仅在「PDF 原位替换（可选中）」输出时需要。
-           字体只在你本机使用、不上传，所以没有版权与网络问题。 -->
+           应用内置开源 Noto Sans SC 子集字体，手机/电脑都不用下载任何东西；
+           想换字体（如微软雅黑、黑体）才需要在这里选。 -->
       <div style="font-weight:600; margin-bottom:0.4rem;">🔤 中文字体（用于「PDF 原位替换·可选中」）</div>
       <div style="font-size:0.75rem; color:#94a3b8; line-height:1.6; margin-bottom:0.5rem;">
-        最省事：点下面 <b>「🔍 用系统字体」</b>，自动挑一份中文字体，<b>不用找文件</b>。<br>
+        ✅ <b>不用下载字体：</b>应用已内置开源中文字体（Noto Sans SC 子集），打开页面会自动加载，手机直接可用。<br>
+        想换字体再选：电脑点 <b>「🔍 用系统字体」</b>，自动挑一份中文字体，<b>不用找文件</b>。<br>
         也可以手动选文件：Windows 文件对话框会<b>隐藏字体扩展名</b>，你会看到 <code>simhei</code>
         而不是 <code>simhei.ttf</code>，直接在文件名框输入 <code>simhei</code> 回车即可；
         也可以选 <code>msyh.ttc</code>（微软雅黑，支持 .ttc）、<code>Deng.ttf</code>、<code>simfang.ttf</code>。<br>
@@ -574,7 +576,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = '2.9.43';
+  const VERSION = '2.9.44';
 
   /* ---------------------------------------------------------------- 文本工具 */
 
@@ -6630,7 +6632,7 @@ ${showToolbar ? `<div class="ly-toolbar"><span>灵译 · 版式还原预览</spa
 </div>` : ''}
 <div class="ly-doc"><div class="ly-page">${body}</div></div>
 ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},400);});<\/script>' : ''}
-<!-- build: v2.9.43 | sha256:10a93d997801ccf1 | 2026-12-25 -->
+<!-- build: v2.9.44 | sha256:3776ccdeeeb2baae | 2026-12-26 -->
 </body></html>`;
   }
 
@@ -10228,7 +10230,7 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
    * 腾讯云 SecretId/SecretKey、DeepSeek API Key 一律放在云函数的环境变量里。
    * 地址来源优先级：界面里填写（localStorage） > config.js > 空
    */
-  const VERSION = '2.9.43';
+  const VERSION = '2.9.44';
   const DEPLOY_CONFIG = window.LINGYI_CONFIG || {};
   /* 输出格式：
    *   docx        —— 结构重建 Word（版式最完整·可编辑）
@@ -10481,10 +10483,10 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     if (e.target.classList.contains('fmt-select')) {
       f.outFmt = e.target.value;
       renderFiles();        // 立刻刷新：pdf-inplace 会多出「选择中文字体」按钮
-      /* 选了「PDF 原位替换」但还没选字体时，直接弹文件选择框 —— 少一次点击 */
+      /* 选了「PDF 原位替换」但还没就绪字体时（内置字体加载失败/离线首访），
+       * 提示一下即可——不再强制弹文件框，手机上弹框反而添乱 */
       if (f.outFmt === 'pdf-inplace' && !fontBytes) {
-        showToast('该输出需要中文字体：点「⚠️ 选字体」自动用系统字体', true);
-        try { $('fontFile').click(); } catch (err) { guideToFontPicker(); }
+        showToast('中文字体还没就绪：稍等内置字体自动加载，或点「🔤 中文字体」手动选一份', true);
       }
     }
   });
@@ -10758,20 +10760,42 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
     /* 中文字体相关的 FontStore / showFontReady / guideToFontPicker
        已移到模块顶层（见文件前部），因为 processFile 与格式下拉都要用。 */
 
-    /* 启动时尝试恢复上次选择的字体 */
+    /* 启动时尝试恢复上次选择的字体；没有就用内置字体（手机也能直接用） */
     (async function restoreFont() {
       try {
         const rec = await FontStore.get();
-        if (!rec || !rec.bytes || !rec.bytes.length) return;
-        fontBytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
-        fontName = rec.name || '已保存的字体';
-        /* 验证一次，避免旧数据格式不对 */
-        window.LingyiPdfFont.parseTtf(fontBytes, 0);
-        showFontReady(fontName, fontBytes.length);
-        $('fontStatus').style.color = '#16a34a';
-        renderFiles();
+        if (rec && rec.bytes && rec.bytes.length) {
+          fontBytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
+          fontName = rec.name || '已保存的字体';
+          /* 验证一次，避免旧数据格式不对 */
+          window.LingyiPdfFont.parseTtf(fontBytes, 0);
+          showFontReady(fontName, fontBytes.length);
+          $('fontStatus').style.color = '#16a34a';
+          renderFiles();
+          return;
+        }
       } catch (e) {
-        /* 恢复失败就静默忽略，用户可以重新选 */
+        /* 恢复失败就静默忽略，走内置字体 */
+        fontBytes = null; fontName = '';
+      }
+      /* 内置字体兜底：手机浏览器读不到系统字体、也拿不到 C:\Windows\Fonts 里的文件。
+       * 应用自带 OFL 开源中文字体（Noto Sans SC 子集，含 GBK 全部汉字），
+       * 首次使用时自动加载一次并存入 IndexedDB，之后离线也能用 —— 用户无需下载任何字体。 */
+      try {
+        for (const p of ['fonts/NotoSansSC-Subset.ttf', './fonts/NotoSansSC-Subset.ttf']) {
+          const r = await fetch(p);
+          if (!r.ok) continue;
+          const buf = new Uint8Array(await r.arrayBuffer());
+          if (buf.length < 10000) continue;
+          window.LingyiPdfFont.parseTtf(buf, 0);   /* 校验格式 */
+          fontBytes = buf;
+          fontName = '内置字体（Noto Sans SC · 自动加载）';
+          showFontReady(fontName, buf.length);
+          try { await FontStore.put(fontName, buf); } catch (e) { /* 存不下下次再取 */ }
+          return;
+        }
+      } catch (e) {
+        /* 离线首访等极端情况：保持未就绪，用户仍可手动选字体 */
         fontBytes = null; fontName = '';
       }
     })();
@@ -11076,8 +11100,23 @@ ${opts.autoPrint ? '<script>window.addEventListener("load",function(){setTimeout
       if (!ov) throw new Error('叠加渲染模块未加载成功，请刷新页面');
       if (isInPlace && !ip) throw new Error('原位替换模块未加载成功，请刷新页面');
       if (isInPlace && !fontBytes) {
+        /* 再抢救一次：内置字体可能刚好加载完（弱网首次打开） */
+        try {
+          for (const p of ['fonts/NotoSansSC-Subset.ttf', './fonts/NotoSansSC-Subset.ttf']) {
+            const r = await fetch(p);
+            if (!r.ok) continue;
+            const buf = new Uint8Array(await r.arrayBuffer());
+            window.LingyiPdfFont.parseTtf(buf, 0);
+            fontBytes = buf; fontName = '内置字体（Noto Sans SC · 自动加载）';
+            showFontReady(fontName, buf.length);
+            try { await FontStore.put(fontName, buf); } catch (e) { }
+            break;
+          }
+        } catch (e) { /* 忽略，走下面的提示 */ }
+      }
+      if (isInPlace && !fontBytes) {
         guideToFontPicker();          // 展开面板 + 滚动到控件 + 闪烁提示
-        throw new Error('「原位替换」需要中文字体：点该文件那一行的「⚠️ 选字体」按钮（会自动使用系统里的中文字体，不用找文件）');
+        throw new Error('中文字体还没加载完成（通常是首次打开页面还没下载完内置字体）：稍等几秒再试，或点「🔤 中文字体」手动选一份');
       }
       const pages = (ir.pages || []).filter(p => (p.lines || []).length);
       if (!pages.length) throw new Error('没有解析到页面文字，无法生成（可能是扫描件）');
